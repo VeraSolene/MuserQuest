@@ -33,7 +33,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.6.0"
+const version = "0.7.0"
 
 //go:embed templates/*.md
 var templateFS embed.FS
@@ -266,7 +266,7 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 }
 
 // runCmdTee is runCmd plus live streaming of stdout/stderr to logW (when
-// non-nil) so `status --watch` can show the latest log line and detect a
+// non-nil) so `monitor` can show the latest log line and detect a
 // worker that stopped producing output. Captured output is unchanged.
 func runCmdTee(timeout time.Duration, dir, input string, logW io.Writer, name string, args ...string) cmdResult {
 	return runCmdTeePID(timeout, dir, input, logW, nil, name, args...)
@@ -381,7 +381,17 @@ func loadGlobalConfig() jsonMap {
 	return cfg
 }
 
-func saveGlobalConfig(cfg jsonMap) error { return writeJSON(globalConfigPath(), cfg) }
+func saveGlobalConfig(cfg jsonMap) error {
+	if err := writeJSON(globalConfigPath(), cfg); err != nil {
+		return err
+	}
+	// The optional callback section holds an SMTP app password. Keep the
+	// global config owner-only whenever it is present.
+	if _, ok := cfg["callback"]; ok {
+		_ = os.Chmod(globalConfigPath(), 0o600)
+	}
+	return nil
+}
 
 func projectsPath() string { return filepath.Join(homeDir(), "projects.json") }
 
@@ -913,9 +923,11 @@ func templateContent(name string) (string, bool) {
 		)
 	}
 	candidates = append(candidates, filepath.Join(homeDir(), "app", "templates", name))
-	if cwd, err := os.Getwd(); err == nil {
-		candidates = append(candidates, filepath.Join(cwd, "templates", name))
-	}
+	// Never read templates from the current working directory: a project
+	// checked out under another project (or an unrelated cwd) must not be
+	// able to inject AGENTS.md/report content into a newly initialized
+	// project. Only the installed binary's templates and the embedded
+	// fallback are trusted.
 	for _, c := range candidates {
 		if data, err := os.ReadFile(c); err == nil {
 			return string(data), true
@@ -952,7 +964,8 @@ func ensureGitignore(project string) {
 		}
 	}
 	wanted := []string{".muserquest/queue/", ".muserquest/running/", ".muserquest/results/",
-		".muserquest/logs/", ".muserquest/worktrees/", ".env", ".env.*", "!.env.example"}
+		".muserquest/logs/", ".muserquest/worktrees/", ".muserquest/callbacks/",
+		".env", ".env.*", "!.env.example"}
 	changed := false
 	for _, w := range wanted {
 		found := false
@@ -1177,6 +1190,13 @@ func normalizeTask(raw jsonMap, project string) (jsonMap, error) {
 			return nil, errors.New("allowed_paths 只能是项目内的相对路径")
 		}
 	}
+	// A legacy task (or one written by an older manager) may not carry
+	// a callback token yet. Fresh CLI dispatches always get a new token
+	// in cmdEnqueue; execution must preserve the token that was already
+	// stored in the claimed task.
+	if getString(task, "callback_token", "") == "" {
+		task["callback_token"] = newCallbackToken()
+	}
 	return task, nil
 }
 
@@ -1307,6 +1327,9 @@ func cmdEnqueue(o enqueueOptions) int {
 		return 2
 	}
 	task["created_at"] = now()
+	// The one-time verification token is generated at dispatch and is
+	// never exposed in the result JSON or task logs.
+	task["callback_token"] = newCallbackToken()
 	path := filepath.Join(dirsFor(project).queue, task["id"].(string)+".json")
 	if err := writeJSON(path, task); err != nil {
 		fmt.Println(err)
@@ -1411,7 +1434,7 @@ func executeTask(project, claimed string) taskResult {
 		ChangedFiles: []string{}, Log: logPath, AllowedPaths: orEmpty(allowedPaths),
 	}
 	// Record the start time in the claimed file and stream the log to
-	// disk live, so `status --watch` can show elapsed time, the latest
+	// disk live, so `monitor` can show elapsed time, the latest
 	// log line, and stuck detection while the worker is still running.
 	task["started_at"] = started
 	_ = writeJSON(claimed, task)
@@ -1479,27 +1502,77 @@ func executeTask(project, claimed string) taskResult {
 				return fmt.Errorf("未找到 %s（CLI 或桌面端内置均未检测到），请先运行 muserquest setup / doctor", task["agent"])
 			}
 			cmd[0] = exe
-			// Log the template, not the substituted prompt.
-			logLine("command: " + strings.Join(template, " "))
 			logLine(fmt.Sprintf("worker binary: %s (%s)", exe, source))
 			stdin := prompt
 			if promptInArg {
 				stdin = ""
 			}
-			p := runCmdTeePID(timeout, worktree, stdin, logW, recordPID, cmd[0], cmd[1:]...)
-			code := p.code
-			result.AgentExitCode = &code
-			out := tail(p.stdout, 20000)
-			result.AgentOutput = &out
-			result.TokenInput, result.TokenOutput, result.TokenTotal = parseTokenUsage(p.stdout + "\n" + p.stderr)
-			if cancelled() {
-				return errCancelled
+			// runExec is the standard, configured CLI path. It is also the
+			// fallback when Codex's experimental app-server cannot start.
+			runExec := func(execTimeout time.Duration) error {
+				// Log the template, not the substituted prompt.
+				logLine("command: " + strings.Join(template, " "))
+				p := runCmdTeePID(execTimeout, worktree, stdin, logW, recordPID, cmd[0], cmd[1:]...)
+				code := p.code
+				result.AgentExitCode = &code
+				out := tail(p.stdout, 20000)
+				result.AgentOutput = &out
+				result.TokenInput, result.TokenOutput, result.TokenTotal = parseTokenUsage(p.stdout + "\n" + p.stderr)
+				if cancelled() {
+					return errCancelled
+				}
+				if p.err == context.DeadlineExceeded {
+					return context.DeadlineExceeded
+				}
+				if p.code != 0 {
+					return fmt.Errorf("Agent 退出码 %d", p.code)
+				}
+				return nil
 			}
-			if p.err == context.DeadlineExceeded {
-				return context.DeadlineExceeded
-			}
-			if p.code != 0 {
-				return fmt.Errorf("Agent 退出码 %d", p.code)
+			if task["agent"] == "codex" && codexAppServerEnabled(cfg) {
+				logLine("command: codex app-server --listen stdio:// (enhanced mode; exec is fallback)")
+				workerStart := time.Now()
+				as := runCodexAppServer(cmd[0], worktree, prompt,
+					task["model"].(string), task["effort"].(string),
+					timeout, logW, recordPID, cancelled)
+				if cancelled() || as.cancelled {
+					return errCancelled
+				}
+				if as.err == context.DeadlineExceeded {
+					return context.DeadlineExceeded
+				}
+				if as.started {
+					code := as.code
+					result.AgentExitCode = &code
+					out := tail(as.output, 20000)
+					result.AgentOutput = &out
+					result.TokenInput, result.TokenOutput, result.TokenTotal = as.tokenInput, as.tokenOutput, as.tokenTotal
+					if result.TokenTotal == nil && result.TokenInput != nil && result.TokenOutput != nil {
+						sum := *result.TokenInput + *result.TokenOutput
+						result.TokenTotal = &sum
+					}
+					if as.diff != "" {
+						logLine("[app-server] diff updated:\n" + tail(as.diff, 8000))
+					}
+					if as.code != 0 {
+						return fmt.Errorf("Agent 退出码 %d（app-server）", as.code)
+					}
+				} else {
+					reason := as.fallbackReason
+					if reason == "" {
+						reason = "unavailable"
+					}
+					logLine("codex app-server unavailable, falling back to exec: " + reason)
+					remaining := timeout - time.Since(workerStart)
+					if remaining <= 0 {
+						return context.DeadlineExceeded
+					}
+					if err := runExec(remaining); err != nil {
+						return err
+					}
+				}
+			} else if err := runExec(timeout); err != nil {
+				return err
 			}
 		}
 		allowed, _ := toStringSlice(task["allowed_paths"])
@@ -1573,6 +1646,9 @@ func executeTask(project, claimed string) taskResult {
 		_ = logFile.Close()
 	}
 	_ = writeJSON(filepath.Join(dirs.results, task["id"].(string)+".json"), result)
+	// The result is already durable before best-effort mail delivery, so
+	// a mail/SMTP failure can never change the task outcome.
+	notifyCallback(project, task, result)
 	_ = os.Remove(cancelFlagPath(project, task["id"].(string)))
 	_ = os.Remove(claimed)
 	return result
@@ -1764,6 +1840,7 @@ func cmdCancel(project, id string) int {
 				}
 				result := cancelledResult(project, task, "（排队中）")
 				_ = writeJSON(filepath.Join(dirs.results, id+".json"), result)
+				notifyCallback(project, task, result)
 				_ = os.Remove(tmp)
 				fmt.Printf("任务 %s 已取消（排队中，未执行）。\n", id)
 				return 0
@@ -1821,6 +1898,7 @@ func cmdCancel(project, id string) int {
 	}
 	result := cancelledResult(project, task, "（运行中终止）")
 	_ = writeJSON(filepath.Join(dirs.results, id+".json"), result)
+	notifyCallback(project, task, result)
 	_ = os.Remove(runningPath)
 	fmt.Printf("任务 %s 已取消（已发送终止信号并记录结果，worktree 与日志保留）。\n", id)
 	return 0
@@ -2091,7 +2169,7 @@ func cmdCost(project string) int {
 	return 0
 }
 
-// ---- status / watch ----
+// ---- monitor (replaces status / status --watch in v0.7) ----
 
 func formatDuration(d time.Duration) string {
 	if d < 0 {
@@ -2230,9 +2308,9 @@ func taskIDOf(data jsonMap, path string) string {
 	return getString(data, "id", strings.TrimSuffix(filepath.Base(path), ".json"))
 }
 
-// renderStatus builds the status view. It only reads files; watch mode
-// re-renders it on an interval and never writes anything.
-func renderStatus(project string, stuckAfter time.Duration, resultLimit int, nowT time.Time) string {
+// renderMonitor builds the unified monitor view. It only reads files;
+// live mode re-renders it on an interval and never writes anything.
+func renderMonitor(project string, stuckAfter time.Duration, resultLimit int, nowT time.Time) string {
 	dirs := dirsFor(project)
 	var b strings.Builder
 	fmt.Fprintf(&b, "项目：%s\n", project)
@@ -2316,18 +2394,20 @@ func renderStatus(project string, stuckAfter time.Duration, resultLimit int, now
 	return b.String()
 }
 
-type statusOptions struct {
-	watch        bool
+type monitorOptions struct {
+	once         bool
 	intervalSec  int
 	stuckMinutes int
 }
 
-func cmdStatus(project string, o statusOptions) int {
+// cmdMonitor is the unified real-time panel. Default: refresh until
+// Ctrl+C. --once prints a single snapshot (the old plain status view).
+// Read-only: monitor never creates or modifies project files.
+func cmdMonitor(project string, o monitorOptions) int {
 	project = absPath(project)
-	// Read-only: status/watch never create or modify project files.
 	stuckAfter := time.Duration(o.stuckMinutes) * time.Minute
-	if !o.watch {
-		fmt.Print(renderStatus(project, stuckAfter, 10, time.Now()))
+	if o.once {
+		fmt.Print(renderMonitor(project, stuckAfter, 10, time.Now()))
 		return 0
 	}
 	stop := make(chan os.Signal, 1)
@@ -2336,12 +2416,12 @@ func cmdStatus(project string, o statusOptions) int {
 	interval := time.Duration(o.intervalSec) * time.Second
 	for {
 		fmt.Print("\033[H\033[2J")
-		fmt.Printf("MuserQuest status --watch（每 %d 秒刷新，Ctrl+C 退出）%s\n",
+		fmt.Printf("MuserQuest monitor（每 %d 秒刷新，Ctrl+C 退出）%s\n",
 			o.intervalSec, time.Now().Format("15:04:05"))
-		fmt.Print(renderStatus(project, stuckAfter, 5, time.Now()))
+		fmt.Print(renderMonitor(project, stuckAfter, 5, time.Now()))
 		select {
 		case <-stop:
-			fmt.Println("\n已退出 watch。")
+			fmt.Println("\n已退出 monitor。")
 			return 0
 		case <-time.After(interval):
 		}
@@ -2479,13 +2559,13 @@ func cmdService(action string) int {
 // ---- CLI parsing ----
 
 const mainHelp = `usage: muserquest [-h] [--version]
-                  {setup,doctor,init,enqueue,run-once,bridge,service,status,cancel,merge,cost}
+                  {setup,doctor,init,enqueue,run-once,bridge,service,monitor,cancel,merge,cost,callback}
                   ...
 
 MuserQuest Bridge
 
 positional arguments:
-  {setup,doctor,init,enqueue,run-once,bridge,service,status,cancel,merge,cost}
+  {setup,doctor,init,enqueue,run-once,bridge,service,monitor,cancel,merge,cost,callback}
     setup               选择 Agent 并检查依赖
     doctor              检查 Git 与所选 Worker
     init                指定/创建本地项目目录并导入 MuserQuest
@@ -2493,10 +2573,11 @@ positional arguments:
     run-once            执行队列中的一个任务
     bridge              Bridge 守护进程
     service             安装/卸载 Bridge 后台服务（macOS/Linux/Windows）
-    status              查看项目队列和结果
+    monitor             统一实时面板：队列/运行/结果（--once 单次查看）
     cancel              取消排队中或运行中的任务
     merge               审查通过后合并任务分支到默认分支
     cost                成本账本：按任务/模型汇总耗时与 token
+    callback            任务完成邮件唤醒配置与测试
 
 options:
   -h, --help            show this help message and exit
@@ -2604,7 +2685,7 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
 `,
-	"status": `usage: muserquest status [-h] [--watch] [--interval INTERVAL]
+	"monitor": `usage: muserquest monitor [-h] [--once] [--interval INTERVAL]
                           [--stuck-minutes STUCK_MINUTES]
                           project
 
@@ -2613,9 +2694,20 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
-  --watch               每隔数秒清屏刷新队列/运行/结果，Ctrl+C 退出
-  --interval INTERVAL   watch 刷新间隔秒数（默认 2）
+  --once                只显示一次快照后退出
+  --interval INTERVAL   刷新间隔秒数（默认 2）
   --stuck-minutes N     运行中任务日志超过 N 分钟无新输出标记疑似卡住（默认 5）
+`,
+	"callback": `usage: muserquest callback [-h] {setup,test,status,verify} ...
+
+配置任务完成后的邮件唤醒：
+  setup    保存 Muse 收件邮箱、发件邮箱与 SMTP 配置
+  test     发送一封测试邮件
+  status   查看配置（不显示密码）
+  verify   核对邮件中的任务 id 与一次性令牌
+
+options:
+  -h, --help            show this help message and exit
 `,
 }
 
@@ -2806,18 +2898,18 @@ func run(args []string) int {
 		}
 		fmt.Fprint(os.Stderr, subHelp["service"])
 		return 2
-	case "status":
+	case "monitor":
 		p, err := parseFlags(rest, map[string]flagSpec{
-			"watch": {kind: "bool"}, "interval": {kind: "string"},
+			"once": {kind: "bool"}, "interval": {kind: "string"},
 			"stuck-minutes": {kind: "string"},
 		})
 		if err != nil {
 			return fail(err)
 		}
 		if len(p.positional) != 1 {
-			return fail(fmt.Errorf("status 需要一个项目路径"))
+			return fail(fmt.Errorf("monitor 需要一个项目路径"))
 		}
-		o := statusOptions{watch: p.bools["watch"], intervalSec: 2, stuckMinutes: 5}
+		o := monitorOptions{once: p.bools["once"], intervalSec: 2, stuckMinutes: 5}
 		if v, ok := p.flags["interval"]; ok {
 			n, err := strconv.Atoi(v)
 			if err != nil || n < 1 || n > 3600 {
@@ -2832,7 +2924,69 @@ func run(args []string) int {
 			}
 			o.stuckMinutes = n
 		}
-		return cmdStatus(p.positional[0], o)
+		return cmdMonitor(p.positional[0], o)
+	case "callback":
+		if len(rest) == 0 {
+			fmt.Fprint(os.Stderr, subHelp["callback"])
+			return 2
+		}
+		action := rest[0]
+		cbArgs := rest[1:]
+		switch action {
+		case "setup":
+			p, err := parseFlags(cbArgs, map[string]flagSpec{
+				"to": {kind: "string"}, "smtp-host": {kind: "string"},
+				"smtp-user": {kind: "string"}, "smtp-port": {kind: "string"},
+			})
+			if err != nil {
+				return fail(err)
+			}
+			if len(p.positional) != 0 {
+				return fail(fmt.Errorf("callback setup 不接受位置参数"))
+			}
+			o := callbackSetupOptions{
+				to: p.flags["to"], smtpHost: p.flags["smtp-host"],
+				smtpUser: p.flags["smtp-user"],
+			}
+			if v, ok := p.flags["smtp-port"]; ok {
+				n, err := strconv.Atoi(v)
+				if err != nil || n < 1 || n > 65535 {
+					return fail(fmt.Errorf("--smtp-port 必须是 1 到 65535 的整数"))
+				}
+				o.smtpPort = n
+			}
+			return cmdCallback("setup", o)
+		case "test", "status":
+			p, err := parseFlags(cbArgs, map[string]flagSpec{})
+			if err != nil {
+				return fail(err)
+			}
+			if len(p.positional) != 0 {
+				return fail(fmt.Errorf("callback %s 不接受位置参数", action))
+			}
+			return cmdCallback(action, callbackSetupOptions{})
+		case "verify":
+			p, err := parseFlags(cbArgs, map[string]flagSpec{"token": {kind: "string"}})
+			if err != nil {
+				return fail(err)
+			}
+			if len(p.positional) == 3 && p.flags["token"] == "" {
+				// Convenience form: <project> <task-id> <token>.
+				p.flags["token"] = p.positional[2]
+				p.positional = p.positional[:2]
+			}
+			if len(p.positional) != 2 {
+				return fail(fmt.Errorf("callback verify 需要项目路径和任务 id"))
+			}
+			if p.flags["token"] == "" {
+				return fail(fmt.Errorf("callback verify 需要 --token"))
+			}
+			return cmdCallback("verify", callbackSetupOptions{
+				positional: p.positional, token: p.flags["token"],
+			})
+		default:
+			return fail(fmt.Errorf("callback 只支持 setup/test/status/verify"))
+		}
 	case "cancel":
 		p, err := parseFlags(rest, map[string]flagSpec{})
 		if err != nil {

@@ -461,6 +461,8 @@ muserquest enqueue ~/Projects/MyApp --task-file examples/task.example.json
 muserquest run-once ~/Projects/MyApp
 ```
 
+Codex Worker 会优先尝试 `codex app-server` 增强模式，把命令执行、文件变更、diff 与多次 token 用量更新实时写入任务日志（`monitor` 的“最近日志”会显示）。增强模式在 turn 开始前失败时会自动回退到正常的 `codex exec` 命令；turn 开始后失败不会重跑，避免重复修改文件或重复消耗额度。项目配置中设 `"codex_app_server": false` 可关闭增强模式。
+
 ### 10.3 启动 Bridge 守护进程
 
 前台运行：
@@ -483,14 +485,14 @@ muserquest service uninstall
 - Linux：systemd user，`~/.config/systemd/user/muserquest-bridge.service`
 - Windows：Task Scheduler，任务名 `MuserQuestBridge`
 
-### 10.4 查看状态
+### 10.4 查看进度
 
 ```bash
-muserquest status ~/Projects/MyApp
-muserquest status ~/Projects/MyApp --watch
+muserquest monitor ~/Projects/MyApp
+muserquest monitor ~/Projects/MyApp --once
 ```
 
-普通 `status` 显示队列（排队时长）、运行中任务（已运行时长、超时上限、最近一行日志）和最近结果（验收通过与否、改动文件数、diff 摘要）。`--watch` 每 2 秒清屏刷新一次（`--interval 秒数` 可调），Ctrl+C 退出。运行中任务的日志超过 5 分钟无新输出会标记“疑似卡住”（`--stuck-minutes 分钟` 可调），超过任务超时上限标记“已超时”；只提示，不会自动杀掉 Worker。
+`monitor` 是统一实时面板：显示队列（排队时长）、运行中任务（已运行时长、超时上限、最近一行日志）和最近结果（验收通过与否、改动文件数、diff 摘要）。默认每 2 秒清屏刷新一次（`--interval 秒数` 可调），Ctrl+C 退出；`--once` 只显示一次快照。运行中任务的日志超过 5 分钟无新输出会标记“疑似卡住”（`--stuck-minutes 分钟` 可调），超过任务超时上限标记“已超时”；只提示，不会自动杀掉 Worker。旧 `status` / `status --watch` 已由 `monitor` 取代。
 
 结果文件位于：
 
@@ -513,6 +515,33 @@ muserquest status ~/Projects/MyApp --watch
 | `failed` | Agent、worktree、超时或其他错误 |
 | `cancelled` | 被 `cancel` 叫停，worktree 与日志保留 |
 | `merged` | 已通过 `merge` 合并到默认分支 |
+
+---
+
+### 10.5 Worker 完成后邮件唤醒 Muse（可选）
+
+Worker 结束后不一定要等下一次定时检查。配置后，Bridge 可以立即用你自己的 SMTP 邮箱向 Muse 的收件邮箱发送完成通知：
+
+```bash
+MUSERQUEST_SMTP_PASSWORD="Gmail 应用专用密码" \
+  muserquest callback setup \
+  --to "你的 Muse 收件邮箱" \
+  --smtp-user "你的 Gmail 地址"
+
+muserquest callback test
+muserquest callback status
+```
+
+默认走 Gmail `smtp.gmail.com:587`（STARTTLS）。Gmail 需要开启两步验证并生成应用专用密码，不要使用登录密码，也不要把密码发到聊天或提交到 Git。密码只保存在本机 `~/.muserquest/config.json`（权限 0600），不会出现在任务日志、结果或邮件里。没有配置 callback 时 Bridge 完全跳过邮件；配置后发送失败只记入任务日志，不改变任务状态。
+
+真实完成邮件的表单头为 `[MuserQuest] <task-id> <status>`，正文带任务 id、项目路径、状态、改动摘要、一次性令牌和本地核验记录路径。防伪造不依赖单一字段：
+
+1. 在 Muse 的邮箱通知设置里确认收件邮箱，并把上面的发件地址设为可信指令来源（同时验证该发件地址）；Gmail 发出的邮件由 SPF/DKIM 保护。
+2. Muse 收到后必须同时核对 **发件地址**、**任务 id** 和 **一次性令牌**。
+3. 令牌在派工时随机生成（256 位十六进制），只存在于任务记录、邮件和项目私有的 `.muserquest/callbacks/<task-id>.json` 中。本地也可以用 `muserquest callback verify <project> <task-id> --token <token>` 核对；核验成功会写入 `used_at`，同一令牌再次核验会被拒绝。
+4. 任意一项不匹配就忽略邮件；不要仅凭主题或正文里的“任务完成”文字执行动作。
+
+项目用独立目录存放自己的 `.muserquest/` 状态，因此不同项目即使任务 id 相同，队列、结果、日志、worktree 与核验记录也不会互相串扰。请勿把多个开发项目放在同一个项目根目录中。`muserquest init` 只使用安装目录/内嵌模板，不读取当前工作目录里的模板。
 
 ---
 
@@ -630,7 +659,7 @@ muserquest doctor
 检查：
 
 ```bash
-muserquest status ~/Projects/MyApp
+muserquest monitor ~/Projects/MyApp --once
 muserquest service status
 muserquest bridge daemon
 ```

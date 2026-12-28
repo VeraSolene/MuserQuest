@@ -73,7 +73,7 @@ Tell MuserQuest:
 /muserquest I want to build ...
 ```
 
-Manual task dispatch:
+Manual task dispatch (an advanced/scripting entry point; normal use is telling MuserQuest what you need):
 
 ```bash
 muserquest enqueue ~/Projects/MyApp \
@@ -83,16 +83,22 @@ muserquest enqueue ~/Projects/MyApp \
   --accept "npm test"
 
 muserquest run-once ~/Projects/MyApp
-muserquest status ~/Projects/MyApp
-muserquest status ~/Projects/MyApp --watch
+muserquest monitor ~/Projects/MyApp
+muserquest monitor ~/Projects/MyApp --once
 muserquest cancel ~/Projects/MyApp <task-id>
 muserquest merge ~/Projects/MyApp <task-id>
 muserquest cost ~/Projects/MyApp
 ```
 
-`status` shows the queue, running tasks (elapsed time, timeout limit, latest log line, with a "possibly stuck" hint when the log goes quiet), and recent results (acceptance and change summary). Add `--watch` to refresh every 2 seconds; Ctrl+C exits.
+`monitor` is the unified real-time panel: it shows the queue, running tasks (elapsed time, timeout limit, latest log line, with a "possibly stuck" hint when the log goes quiet), and recent results (acceptance and change summary). It refreshes every 2 seconds by default; Ctrl+C exits. `--once` prints a single snapshot. The old `status` / `status --watch` commands are removed; use `monitor --once` for a one-shot view.
 
 Each task runs on a `muserquest/<task-id>-<name>` branch in an isolated worktree. Results are written to `.muserquest/results/` for review before merge.
+
+Every project is its own file-isolation boundary: source, the `.muserquest/` queue, running state, results, logs, worktrees and callback verification records live under that project's root directory only. Two projects with identical task ids never share state or context, and `init` never reads templates from the current working directory. Use one directory per project; do not initialize multiple projects inside one MuserQuest project root.
+
+For the Codex worker, MuserQuest prefers the enhanced `codex app-server` transport and streams command, file-change, diff and incremental token updates into the task log. If the enhanced transport fails before a turn starts, it falls back to the configured `codex exec` template. Once a turn has started it is never re-run as a fallback, which avoids duplicate file edits. Set `codex_app_server: false` in the project config to disable enhanced mode.
+
+Optional completion email: run `muserquest callback setup --to <Muse inbox> --smtp-user <your Gmail>` and provide a Gmail app-specific password through the local `MUSERQUEST_SMTP_PASSWORD` environment variable (or edit `~/.muserquest/config.json`, mode 0600, as instructed). Use `muserquest callback test` to check the mail path and `muserquest callback status` to inspect the config. Once configured, when a task reaches a terminal state Bridge emails the Muse inbox from the verified sender with the task id, status and a one-time token. The token is also persisted in the project-private `.muserquest/callbacks/<task-id>.json`. Muse must verify the sender address, task id and token; ignore the message if any of them does not match. An SMTP failure is only logged and never changes the task result. The SMTP app password is kept local in `~/.muserquest/config.json` (mode 0600); never commit it or paste it into chat.
 
 `cancel` stops a queued or running task (terminates the worker process group, marks the result cancelled, keeps worktree and log). After review, `merge` merges into the default branch (trial merge first; conflicts abort cleanly; `--cleanup` removes the task worktree and branch). `cost` summarizes duration and token usage per task and model (unknown when the worker does not report tokens; never estimated).
 

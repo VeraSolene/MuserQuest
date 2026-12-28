@@ -548,7 +548,7 @@ func TestLastLogLine(t *testing.T) {
 	}
 }
 
-func TestRenderStatusWatchView(t *testing.T) {
+func TestRenderMonitorView(t *testing.T) {
 	project := t.TempDir()
 	dirs := ensureProjectDirs(project)
 	nowT := time.Now()
@@ -576,14 +576,14 @@ func TestRenderStatusWatchView(t *testing.T) {
 		"changed_files": []any{"a.go", "b.go"},
 		"diff_stat":     " a.go | 2 +-\n b.go | 1 +",
 	})
-	out := renderStatus(project, 5*time.Minute, 5, nowT)
+	out := renderMonitor(project, 5*time.Minute, 5, nowT)
 	for _, want := range []string{
 		"queue: 1", "已排队 3分", "running: 1", "已运行 10分",
 		"超时上限 1时00分", "疑似卡住", "最近日志：compiling package foo",
 		"results: 1", "needs_review", "验收：通过", "改动 2 个文件",
 	} {
 		if !strings.Contains(out, want) {
-			t.Fatalf("renderStatus missing %q in:\n%s", want, out)
+			t.Fatalf("renderMonitor missing %q in:\n%s", want, out)
 		}
 	}
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 - 2026-12-28
+- `muserquest monitor <project>` 统一实时面板进入主程序：队列/运行中（耗时、超时上限、最近日志行、卡住检测）/最近结果，默认每 2 秒刷新，`--once` 单次快照。旧 `status`（含 `--watch`）已移除，由 `monitor` 替代（`service status` 子命令不受影响）；其余命令经 `docs/COMMAND_AUDIT.md` 审计后，保留 0.6 已有且仍承担唯一职责的入口。
+- 项目硬隔离加固：每个项目的队列、运行中状态、结果、日志、worktree 与新增的邮件核验记录都只位于该项目自己的 `.muserquest/`；移除 `init` 从当前工作目录读取模板的回退路径，模板仅来自安装目录或内嵌资源，避免不同项目通过 cwd 相互污染。
+- Codex Worker 默认优先 `codex app-server --listen stdio://`：JSON-RPC 流式采集命令开始/结束、文件变更、diff 与累计 token 更新写入任务日志；只有在 turn 开始前的启动/握手/协议失败才回退到配置的 `codex exec` 模板，turn 开始后失败不重跑；兼容取消、超时与进程组终止。项目配置 `codex_app_server: false` 可关闭。
+- 完成邮件唤醒：`muserquest callback setup/test/status/verify`。任务进入终态后通过用户自己的 SMTP（Gmail 应用专用密码，STARTTLS）向 Muse 邮箱发送带任务 id、状态、一次性随机令牌（派工时生成）的邮件；令牌另存于项目私有 `.muserquest/callbacks/<task-id>.json`（0600）供 Muse 核对，SMTP 密码只存 `~/.muserquest/config.json`（0600），不进日志、结果或邮件；发送失败只记日志不影响任务结果。新增 `callback verify` 本地核对任务 id 与令牌，核验成功后标记 `used_at` 并拒绝同一令牌再次使用。
+
 ## 0.6.0 - 2026-12-28
 - `muserquest cancel <project> <task-id>` 安全叫停：排队中任务原子移出队列标记 cancelled；运行中任务终止 Worker 进程组（PID 记录在 running 文件，Unix 进程组信号、Windows taskkill /T，Windows 未实机验证），结果标记 cancelled，worktree 与日志保留供审查；已完成/不存在任务明确报错。
 - `muserquest merge <project> <task-id> [--cleanup]` 审查通过后一键合并：仅 needs_review 且验收通过、无范围违规可合并；合并前检查主工作区干净、位于默认分支，并在临时 worktree 试合并，冲突则中止并报告冲突文件、不留半合并状态；`--no-ff` 合并提交含任务 id/标题，结果记录合并提交哈希；`--cleanup` 删除任务 worktree 与分支。
