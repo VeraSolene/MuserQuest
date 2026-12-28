@@ -6,7 +6,7 @@
 # variables; set them before running the one-liner if needed:
 #   $env:MUSERQUEST_AGENT = "codex"        # codex/claude/gemini/opencode
 #   $env:MUSERQUEST_DAEMON = "1"           # install the Bridge service
-#   $env:MUSERQUEST_VERSION = "0.7.1"      # default: pinned below
+#   $env:MUSERQUEST_VERSION = "0.6.0"      # default: pinned below
 #   $env:MUSERQUEST_DOWNLOAD_BASE = "https://muser.quest/releases"
 #   $env:MUSERQUEST_ALLOW_HTTP = "1"       # allow http://127.0.0.1 / localhost
 #                                          # download base (local testing only)
@@ -20,7 +20,7 @@
 $ErrorActionPreference = "Stop"
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
 
-$Version = if ($env:MUSERQUEST_VERSION) { $env:MUSERQUEST_VERSION } else { "0.7.1" }
+$Version = if ($env:MUSERQUEST_VERSION) { $env:MUSERQUEST_VERSION } else { "0.6.0" }
 $Base = if ($env:MUSERQUEST_DOWNLOAD_BASE) { $env:MUSERQUEST_DOWNLOAD_BASE } else { "https://muser.quest/releases" }
 $Agent = if ($env:MUSERQUEST_AGENT) { $env:MUSERQUEST_AGENT } else { "" }
 $Daemon = if ($env:MUSERQUEST_DAEMON) { $env:MUSERQUEST_DAEMON } else { "0" }

@@ -483,30 +483,14 @@ muserquest service uninstall
 - Linux：systemd user，`~/.config/systemd/user/muserquest-bridge.service`
 - Windows：Task Scheduler，任务名 `MuserQuestBridge`
 
-### 10.4 实时面板 monitor
+### 10.4 查看状态
 
 ```bash
-muserquest monitor ~/Projects/MyApp
-muserquest monitor ~/Projects/MyApp --once
+muserquest status ~/Projects/MyApp
+muserquest status ~/Projects/MyApp --watch
 ```
 
-`monitor` 是统一实时面板（v0.7 起替代旧 `status`/`status --watch`）：显示队列（排队时长）、运行中任务（已运行时长、超时上限、最近一行日志）和最近结果（验收通过与否、改动文件数、diff 摘要），每 2 秒清屏刷新一次（`--interval 秒数` 可调），Ctrl+C 退出；`--once` 只显示一次快照。运行中任务的日志超过 5 分钟无新输出会标记“疑似卡住”（`--stuck-minutes 分钟` 可调），超过任务超时上限标记“已超时”；只提示，不会自动杀掉 Worker。monitor 只读，不写项目文件。
-
-Codex Worker 默认优先 app-server 增强模式：增量 token 用量与 diff 事件实时写入任务日志，结果 token 以增强模式数据为准。app-server 启动或协议失败（turn 开始前）会自动回退普通 `codex exec` 并在日志注明，不会因增强模式失败导致任务失败。项目 `.muserquest/config.json` 设 `"codex_app_server": false` 可关闭增强模式。
-
-### 10.5 任务完成邮件唤醒 callback（可选）
-
-配置后，任务进入终态（needs_review/failed/cancelled 等）时 Bridge 立即发邮件到 Muse 邮箱，MuserQuest 被唤醒审查，不用轮询等待：
-
-```bash
-muserquest callback setup   # 交互配置：Muse 邮箱、发件邮箱、SMTP 服务器/端口
-muserquest callback test    # 发测试邮件验证通道
-muserquest callback status  # 查看配置（密码只显示已填/未填）
-```
-
-前置条件：已开通 Muse 邮箱，且发件地址已在 Muse 设置中验证。发件走你自己的 SMTP（如 Gmail 应用专用密码，`smtp.gmail.com:587` STARTTLS）。密码不经聊天：setup 后打开 `~/.muserquest/config.json`，把 `callback.smtp_password` 填成应用专用密码（文件权限自动设为 0600），或 setup 前设置环境变量 `MUSERQUEST_SMTP_PASSWORD`。
-
-每封完成邮件主题为 `[MuserQuest] <task-id> <status>`，正文含一次性令牌（派工时生成、只存任务记录）、项目路径、结果摘要与审查指令；令牌对不上应忽略该邮件。未配置 callback 时完全跳过；发送失败只记任务日志，不影响任务结果。
+普通 `status` 显示队列（排队时长）、运行中任务（已运行时长、超时上限、最近一行日志）和最近结果（验收通过与否、改动文件数、diff 摘要）。`--watch` 每 2 秒清屏刷新一次（`--interval 秒数` 可调），Ctrl+C 退出。运行中任务的日志超过 5 分钟无新输出会标记“疑似卡住”（`--stuck-minutes 分钟` 可调），超过任务超时上限标记“已超时”；只提示，不会自动杀掉 Worker。
 
 结果文件位于：
 
@@ -543,19 +527,6 @@ Worker 完成后不要直接合并。先由 MuserQuest 审查：
 5. 区分编译、自动化测试、真机验证、线上验证
 6. 审查通过后再合并到 `main`
 
-任务状态机：`queued → running → needs_review → approved/rejected → merged`，另有 `failed/cancelled/acceptance_failed/scope_violation/blocked` 终态；非法流转（如未审查直接合并）会被拒绝并报错。记录审查结论：
-
-```bash
-# 通过：记录审查者、时间与被审代码指纹（分支提交 + worktree diff 哈希）
-muserquest review ~/Projects/MyApp <task-id> --approve --note "P1 无，验收通过"
-# 拒绝并自动返工：生成新任务携带原任务、审查意见与 allowed_paths，上限 3 轮
-muserquest review ~/Projects/MyApp <task-id> --reject --rework --note "P1：边界未处理"
-```
-
-代码在审查后被改动，指纹不一致，审批自动失效，merge 会拒绝并提示重新 review。返工任务与原任务以 `rework_of` 关联，超过 3 轮停止自动返工并明确报告，需人工介入。旧版本 `needs_review` 任务无审批记录时 merge 同样拒绝，先 review 即可。
-
-依赖调度：`enqueue --depends-on <task-id>`（可多个）声明前置任务。Bridge 只领取依赖已 `merged` 的任务——`approved` 的代码还没进默认分支，下游 worktree 会基于旧代码，所以必须等 merged。依赖失败/取消时下游标记 `blocked` 并在 monitor 显示（可 cancel 清理）；循环依赖在入队时拒绝。状态流转追加记录到 `.muserquest/events.jsonl`（时间、任务、from→to、原因，不含令牌/密码），`muserquest events ~/Projects/MyApp` 查看，monitor 显示最近 5 条。review/rework/blocked 事件在配置邮件唤醒后也会发邮件。
-
 审查通过后一键合并：
 
 ```bash
@@ -564,7 +535,7 @@ muserquest merge ~/Projects/MyApp <task-id>
 muserquest merge ~/Projects/MyApp <task-id> --cleanup
 ```
 
-`merge` 只接受 `approved`（审查通过且指纹一致）、验收通过、无范围违规的任务；合并前检查主工作区干净、位于默认分支，并先在临时 worktree 试合并——有冲突会中止并列出冲突文件，不会留下半合并状态。合并使用 `--no-ff`，结果 JSON 记录合并提交哈希；重复合并会被拒绝。
+`merge` 只接受 `needs_review` 且验收通过、无范围违规的任务；合并前检查主工作区干净、位于默认分支，并先在临时 worktree 试合并——有冲突会中止并列出冲突文件，不会留下半合并状态。合并使用 `--no-ff`，结果 JSON 记录合并提交哈希；重复合并会被拒绝。
 
 方向错了随时叫停：
 
@@ -659,7 +630,7 @@ muserquest doctor
 检查：
 
 ```bash
-muserquest monitor ~/Projects/MyApp --once
+muserquest status ~/Projects/MyApp
 muserquest service status
 muserquest bridge daemon
 ```
