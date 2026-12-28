@@ -543,6 +543,19 @@ Worker 完成后不要直接合并。先由 MuserQuest 审查：
 5. 区分编译、自动化测试、真机验证、线上验证
 6. 审查通过后再合并到 `main`
 
+任务状态机：`queued → running → needs_review → approved/rejected → merged`，另有 `failed/cancelled/acceptance_failed/scope_violation/blocked` 终态；非法流转（如未审查直接合并）会被拒绝并报错。记录审查结论：
+
+```bash
+# 通过：记录审查者、时间与被审代码指纹（分支提交 + worktree diff 哈希）
+muserquest review ~/Projects/MyApp <task-id> --approve --note "P1 无，验收通过"
+# 拒绝并自动返工：生成新任务携带原任务、审查意见与 allowed_paths，上限 3 轮
+muserquest review ~/Projects/MyApp <task-id> --reject --rework --note "P1：边界未处理"
+```
+
+代码在审查后被改动，指纹不一致，审批自动失效，merge 会拒绝并提示重新 review。返工任务与原任务以 `rework_of` 关联，超过 3 轮停止自动返工并明确报告，需人工介入。旧版本 `needs_review` 任务无审批记录时 merge 同样拒绝，先 review 即可。
+
+依赖调度：`enqueue --depends-on <task-id>`（可多个）声明前置任务。Bridge 只领取依赖已 `merged` 的任务——`approved` 的代码还没进默认分支，下游 worktree 会基于旧代码，所以必须等 merged。依赖失败/取消时下游标记 `blocked` 并在 monitor 显示（可 cancel 清理）；循环依赖在入队时拒绝。状态流转追加记录到 `.muserquest/events.jsonl`（时间、任务、from→to、原因，不含令牌/密码），`muserquest events ~/Projects/MyApp` 查看，monitor 显示最近 5 条。review/rework/blocked 事件在配置邮件唤醒后也会发邮件。
+
 审查通过后一键合并：
 
 ```bash
@@ -551,7 +564,7 @@ muserquest merge ~/Projects/MyApp <task-id>
 muserquest merge ~/Projects/MyApp <task-id> --cleanup
 ```
 
-`merge` 只接受 `needs_review` 且验收通过、无范围违规的任务；合并前检查主工作区干净、位于默认分支，并先在临时 worktree 试合并——有冲突会中止并列出冲突文件，不会留下半合并状态。合并使用 `--no-ff`，结果 JSON 记录合并提交哈希；重复合并会被拒绝。
+`merge` 只接受 `approved`（审查通过且指纹一致）、验收通过、无范围违规的任务；合并前检查主工作区干净、位于默认分支，并先在临时 worktree 试合并——有冲突会中止并列出冲突文件，不会留下半合并状态。合并使用 `--no-ff`，结果 JSON 记录合并提交哈希；重复合并会被拒绝。
 
 方向错了随时叫停：
 

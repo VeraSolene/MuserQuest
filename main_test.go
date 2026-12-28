@@ -630,12 +630,18 @@ func enqueueFake(t *testing.T, env []string, project, title string, extra ...str
 	if code != 0 {
 		t.Fatalf("enqueue code=%d out=%s", code, out)
 	}
-	queued := listTaskFiles(filepath.Join(project, ".muserquest", "queue"))
-	if len(queued) == 0 {
-		t.Fatalf("no queued task after enqueue: %s", out)
+	// Parse the id from enqueue output. Task ids share a second-resolution
+	// timestamp prefix with a random suffix, so tasks enqueued within the
+	// same second do NOT sort in enqueue order; picking the last queue
+	// file can return an earlier task's id.
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasSuffix(line, ".json") {
+			return strings.TrimSuffix(filepath.Base(line), ".json")
+		}
 	}
-	// Newest task id sorts last by timestamp prefix.
-	return strings.TrimSuffix(filepath.Base(queued[len(queued)-1]), ".json")
+	t.Fatalf("no task path in enqueue output: %s", out)
+	return ""
 }
 
 func TestCancelQueuedAndCompletedAndMissing(t *testing.T) {
@@ -726,6 +732,14 @@ func TestMergeSuccessAndRepeatRefused(t *testing.T) {
 	if out, code := runCLI(t, env, "run-once", project); code != 0 {
 		t.Fatalf("run-once code=%d out=%s", code, out)
 	}
+	// Merge without approval must be refused (v0.7.1 state machine).
+	if out, code := runCLI(t, env, "merge", project, id); code == 0 ||
+		!strings.Contains(out, "尚未审查") {
+		t.Fatalf("merge before review must fail code=%d out=%s", code, out)
+	}
+	if out, code := runCLI(t, env, "review", project, id, "--approve", "--note", "ok"); code != 0 {
+		t.Fatalf("review approve code=%d out=%s", code, out)
+	}
 	out, code := runCLI(t, env, "merge", project, id)
 	if code != 0 || !strings.Contains(out, "已合并") {
 		t.Fatalf("merge code=%d out=%s", code, out)
@@ -777,6 +791,11 @@ func TestMergeConflictAbortsCleanly(t *testing.T) {
 	if out, code := runCLI(t, env, "run-once", project); code != 0 {
 		t.Fatalf("run-once 2 code=%d out=%s", code, out)
 	}
+	for _, id := range []string{id1, id2} {
+		if out, code := runCLI(t, env, "review", project, id, "--approve"); code != 0 {
+			t.Fatalf("review %s code=%d out=%s", id, code, out)
+		}
+	}
 	if out, code := runCLI(t, env, "merge", project, id1); code != 0 {
 		t.Fatalf("merge 1 code=%d out=%s", code, out)
 	}
@@ -792,7 +811,7 @@ func TestMergeConflictAbortsCleanly(t *testing.T) {
 		t.Fatal("half-merged state left behind")
 	}
 	data, _ := loadResultMap(project, id2)
-	if getString(data, "status", "") != "needs_review" {
+	if getString(data, "status", "") != "approved" {
 		t.Fatalf("conflicting task status changed: %v", data)
 	}
 }

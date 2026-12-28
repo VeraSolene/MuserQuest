@@ -100,6 +100,30 @@ func notifyCallback(project string, task jsonMap, result taskResult) {
 	fmt.Printf("已发送任务完成邮件：%s（%s）-> %s\n", result.ID, result.Status, cfg.To)
 }
 
+// notifyEventCallback emails Coordinator events (review decision,
+// rework queued/limit, dependency blocked) reusing the same channel.
+// Unconfigured = no-op; failure never affects task state. The body
+// carries no token or credential.
+func notifyEventCallback(project, taskID, status string, lines []string) {
+	cfg := loadCallbackConfig()
+	if !cfg.configured() {
+		return
+	}
+	subject := fmt.Sprintf("[MuserQuest] %s %s", taskID, status)
+	var b strings.Builder
+	fmt.Fprintf(&b, "MuserQuest Coordinator 事件：%s\n\n", status)
+	fmt.Fprintf(&b, "任务 id：%s\n项目路径：%s\n", taskID, project)
+	for _, line := range lines {
+		b.WriteString(line + "\n")
+	}
+	b.WriteString("\n请核对任务 id 后读取结果 JSON 与事件日志处理。\n")
+	if err := sendCallbackMail(cfg, subject, b.String()); err != nil {
+		fmt.Fprintf(os.Stderr, "callback event email failed for task %s: %v\n", taskID, err)
+		return
+	}
+	fmt.Printf("已发送事件邮件：%s（%s）-> %s\n", taskID, status, cfg.To)
+}
+
 func buildCallbackEmail(project string, task jsonMap, result taskResult) (subject, body string) {
 	subject = fmt.Sprintf("[MuserQuest] %s %s", result.ID, result.Status)
 	var b strings.Builder

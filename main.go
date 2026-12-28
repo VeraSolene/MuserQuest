@@ -33,7 +33,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.7.0"
+const version = "0.7.1"
 
 //go:embed templates/*.md
 var templateFS embed.FS
@@ -1174,6 +1174,40 @@ func normalizeTask(raw jsonMap, project string) (jsonMap, error) {
 		}
 		task[field] = stringsToAny(list)
 	}
+	if _, ok := task["depends_on"]; !ok {
+		task["depends_on"] = []any{}
+	}
+	deps, ok := toStringSlice(task["depends_on"])
+	if !ok {
+		return nil, errors.New("depends_on 必须是字符串数组")
+	}
+	seen := map[string]bool{}
+	uniqDeps := []string{}
+	for _, dep := range deps {
+		if !taskIDRe.MatchString(dep) || strings.Contains(dep, "..") {
+			return nil, errors.New("depends_on 中的任务 id 格式不合法：" + dep)
+		}
+		if dep == id {
+			return nil, errors.New("任务不能依赖自己")
+		}
+		if !seen[dep] {
+			seen[dep] = true
+			uniqDeps = append(uniqDeps, dep)
+		}
+	}
+	task["depends_on"] = stringsToAny(uniqDeps)
+	if v, ok := task["rework_of"]; ok {
+		if s, ok := v.(string); !ok || (s != "" && !taskIDRe.MatchString(s)) {
+			return nil, errors.New("rework_of 格式不合法")
+		}
+	}
+	if v, ok := task["rework_round"]; ok {
+		n, ok := toInt(v)
+		if !ok || n < 0 || n > maxReworkRounds {
+			return nil, errors.New("rework_round 不合法")
+		}
+		task["rework_round"] = n
+	}
 	allowed, _ := toStringSlice(task["allowed_paths"])
 	for _, entry := range allowed {
 		parts := strings.Split(strings.ReplaceAll(entry, `\`, "/"), "/")
@@ -1286,6 +1320,7 @@ func untrackedStatLine(worktree, path string) string {
 type enqueueOptions struct {
 	project, taskFile, title, prompt, agent, model, effort string
 	accept                                                 []string
+	depends                                                []string
 	dryRun                                                 bool
 }
 
@@ -1301,7 +1336,8 @@ func cmdEnqueue(o enqueueOptions) int {
 		}
 		raw = parsed
 	} else {
-		raw = jsonMap{"dry_run": o.dryRun, "acceptance_commands": stringsToAny(o.accept)}
+		raw = jsonMap{"dry_run": o.dryRun, "acceptance_commands": stringsToAny(o.accept),
+			"depends_on": stringsToAny(o.depends)}
 		for k, v := range map[string]string{
 			"title": o.title, "prompt": o.prompt, "agent": o.agent,
 			"model": o.model, "effort": o.effort,
@@ -1316,6 +1352,17 @@ func cmdEnqueue(o enqueueOptions) int {
 		fmt.Println(err)
 		return 2
 	}
+	if deps, _ := toStringSlice(task["depends_on"]); len(deps) > 0 {
+		if detectCycle(project, task["id"].(string), deps) {
+			fmt.Println("依赖关系存在循环，拒绝入队：" + strings.Join(deps, ", "))
+			return 2
+		}
+		for _, dep := range deps {
+			if taskStatusOf(project, dep) == "" {
+				fmt.Printf("提示：依赖任务 %s 尚不存在，将等待其出现并合并后才领取。\n", dep)
+			}
+		}
+	}
 	task["created_at"] = now()
 	// One-time callback token: generated at dispatch, stored only in the
 	// task record, echoed in the completion email so MuserQuest can
@@ -1329,6 +1376,7 @@ func cmdEnqueue(o enqueueOptions) int {
 		return 1
 	}
 	registerProject(project)
+	recordEvent(project, task["id"].(string), "", "queued", "enqueue")
 	fmt.Printf("任务已入队：%s（%s / %s / %s）\n", task["id"], task["agent"], task["model"], task["effort"])
 	fmt.Println(path)
 	return 0
@@ -1384,6 +1432,11 @@ type taskResult struct {
 	TokenInput   *int   `json:"token_input,omitempty"`
 	TokenOutput  *int   `json:"token_output,omitempty"`
 	TokenTotal   *int   `json:"token_total,omitempty"`
+	Prompt             string   `json:"prompt,omitempty"`
+	AcceptanceCommands []string `json:"acceptance_commands,omitempty"`
+	DependsOn          []string `json:"depends_on,omitempty"`
+	ReworkOf           string   `json:"rework_of,omitempty"`
+	ReworkRound        int      `json:"rework_round,omitempty"`
 	MergedCommit string `json:"merged_commit,omitempty"`
 	MergedAt     string `json:"merged_at,omitempty"`
 }
@@ -1426,7 +1479,17 @@ func executeTask(project, claimed string) taskResult {
 		Effort: task["effort"].(string), Branch: branch, Worktree: worktree,
 		StartedAt: started, Status: "failed", Acceptance: []acceptanceResult{},
 		ChangedFiles: []string{}, Log: logPath, AllowedPaths: orEmpty(allowedPaths),
+		Prompt: getString(task, "prompt", ""),
 	}
+	if cmds, _ := toStringSlice(task["acceptance_commands"]); len(cmds) > 0 {
+		result.AcceptanceCommands = cmds
+	}
+	if deps, _ := toStringSlice(task["depends_on"]); len(deps) > 0 {
+		result.DependsOn = deps
+	}
+	result.ReworkOf = getString(task, "rework_of", "")
+	result.ReworkRound, _ = toInt(task["rework_round"])
+	recordEvent(project, result.ID, "queued", "running", "claimed")
 	// Record the start time in the claimed file and stream the log to
 	// disk live, so `monitor` can show elapsed time, the latest
 	// log line, and stuck detection while the worker is still running.
@@ -1627,6 +1690,7 @@ func executeTask(project, claimed string) taskResult {
 		_ = logFile.Close()
 	}
 	_ = writeJSON(filepath.Join(dirs.results, task["id"].(string)+".json"), result)
+	recordEvent(project, result.ID, "running", result.Status, result.Error)
 	notifyCallback(project, task, result)
 	_ = os.Remove(cancelFlagPath(project, task["id"].(string)))
 	_ = os.Remove(claimed)
@@ -1648,6 +1712,18 @@ func claimNext(project string) string {
 	queued, _ := filepath.Glob(filepath.Join(dirs.queue, "*.json"))
 	sort.Strings(queued)
 	for _, q := range queued {
+		task, _ := readJSON(q, jsonMap{}).(jsonMap)
+		if getString(task, "status", "") == "blocked" {
+			continue
+		}
+		switch state := dependencyState(project, task); {
+		case state == "ready":
+		case strings.HasPrefix(state, "blocked:"):
+			markBlocked(project, q, task, strings.TrimPrefix(state, "blocked:"))
+			continue
+		default: // waiting on dependencies
+			continue
+		}
 		claimed := filepath.Join(dirs.running, filepath.Base(q))
 		// Hard link is atomic and never overwrites a running task.
 		if err := os.Link(q, claimed); err != nil {
@@ -1663,6 +1739,15 @@ func cmdRunOnce(project string) int {
 	project = absPath(project)
 	claimed := claimNext(project)
 	if claimed == "" {
+		if queued := sortedQueueTasks(project); len(queued) > 0 {
+			fmt.Printf("队列中有 %d 个任务，但均在等待依赖合并或已被 blocked，未领取。\n", len(queued))
+			for _, task := range queued {
+				fmt.Printf("  - %s %s（依赖：%s，状态：%s）\n", getString(task, "id", ""),
+					getString(task, "title", ""), dependencyState(project, task),
+					firstNonEmpty(getString(task, "status", ""), "queued"))
+			}
+			return 0
+		}
 		fmt.Println("队列为空。")
 		return 0
 	}
@@ -1772,6 +1857,14 @@ func cancelledResult(project string, task jsonMap, note string) taskResult {
 		Acceptance: []acceptanceResult{}, ChangedFiles: []string{},
 		Log: filepath.Join(dirs.logs, id+".log"), AllowedPaths: orEmpty(allowed),
 		Error: "已取消" + note, FinishedAt: now(),
+		Prompt: getString(task, "prompt", ""), ReworkOf: getString(task, "rework_of", ""),
+	}
+	result.ReworkRound, _ = toInt(task["rework_round"])
+	if cmds, _ := toStringSlice(task["acceptance_commands"]); len(cmds) > 0 {
+		result.AcceptanceCommands = cmds
+	}
+	if deps, _ := toStringSlice(task["depends_on"]); len(deps) > 0 {
+		result.DependsOn = deps
 	}
 	if fileExists(result.Worktree) {
 		result.ChangedFiles = orEmpty(changedFiles(result.Worktree))
@@ -1819,6 +1912,11 @@ func cmdCancel(project, id string) int {
 				}
 				result := cancelledResult(project, task, "（排队中）")
 				_ = writeJSON(filepath.Join(dirs.results, id+".json"), result)
+				from := "queued"
+				if getString(task, "status", "") == "blocked" {
+					from = "blocked"
+				}
+				recordEvent(project, id, from, "cancelled", "cancel")
 				notifyCallback(project, task, result)
 				_ = os.Remove(tmp)
 				fmt.Printf("任务 %s 已取消（排队中，未执行）。\n", id)
@@ -1877,6 +1975,7 @@ func cmdCancel(project, id string) int {
 	}
 	result := cancelledResult(project, task, "（运行中终止）")
 	_ = writeJSON(filepath.Join(dirs.results, id+".json"), result)
+	recordEvent(project, id, "running", "cancelled", "cancel")
 	notifyCallback(project, task, result)
 	_ = os.Remove(runningPath)
 	fmt.Printf("任务 %s 已取消（已发送终止信号并记录结果，worktree 与日志保留）。\n", id)
@@ -1904,12 +2003,24 @@ func cmdMerge(project, id string, cleanup bool) int {
 	}
 	status := getString(data, "status", "")
 	switch status {
+	case "approved":
 	case "needs_review":
+		fmt.Printf("任务 %s 尚未审查，请先运行 muserquest review %s %s --approve 后再合并。\n", id, project, id)
+		return 1
 	case "merged":
 		fmt.Printf("任务 %s 已合并（提交 %s），不能重复合并。\n", id, getString(data, "merged_commit", "?"))
 		return 1
 	default:
-		fmt.Printf("任务 %s 状态为 %s，只有 needs_review 且验收通过的任务可合并。\n", id, status)
+		fmt.Printf("任务 %s 状态为 %s，只有 approved 且验收通过的任务可合并。\n", id, status)
+		return 1
+	}
+	review, _ := data["review"].(jsonMap)
+	if review == nil || getString(review, "decision", "") != "approved" {
+		fmt.Printf("任务 %s 没有有效的审查通过记录，拒绝合并。\n", id)
+		return 1
+	}
+	if getString(review, "fingerprint", "") != codeFingerprint(project, data) {
+		fmt.Printf("任务 %s 代码在审查后已变更，审批失效，请重新 review 后再合并。\n", id)
 		return 1
 	}
 	if acceptanceSummary(data) == "验收：未通过" {
@@ -2020,6 +2131,7 @@ func cmdMerge(project, id string, cleanup bool) int {
 	data["merged_commit"] = commit
 	data["merged_at"] = now()
 	_ = writeJSON(filepath.Join(dirs.results, id+".json"), data)
+	recordEvent(project, id, "approved", "merged", commit)
 	fmt.Printf("任务 %s 已合并到 %s（合并提交 %s）。\n", id, base, commit)
 	if cleanup {
 		if fileExists(worktree) {
@@ -2303,9 +2415,15 @@ func renderMonitor(project string, stuckAfter time.Duration, resultLimit int, no
 		if created, ok := parseTimeValue(data["created_at"]); ok {
 			waited = "，已排队 " + formatDuration(nowT.Sub(created))
 		}
-		fmt.Fprintf(&b, "  - %s %s（%s / %s%s）\n",
+		depNote := ""
+		if getString(data, "status", "") == "blocked" {
+			depNote = "，blocked：" + getString(data, "blocked_reason", "")
+		} else if state := dependencyState(project, data); state != "ready" {
+			depNote = "，等待依赖 " + strings.TrimPrefix(state, "waiting:")
+		}
+		fmt.Fprintf(&b, "  - %s %s（%s / %s%s%s）\n",
 			taskIDOf(data, f), getString(data, "title", ""),
-			getString(data, "agent", ""), getString(data, "model", ""), waited)
+			getString(data, "agent", ""), getString(data, "model", ""), waited, depNote)
 	}
 
 	running := listTaskFiles(dirs.running)
@@ -2370,6 +2488,13 @@ func renderMonitor(project string, stuckAfter time.Duration, resultLimit int, no
 		fmt.Fprintf(&b, "  - %s %s %s（%s）\n",
 			taskIDOf(data, f), getString(data, "status", ""),
 			getString(data, "title", ""), extra)
+	}
+	if events := readEvents(project, 5); len(events) > 0 {
+		b.WriteString("最近事件：\n")
+		for _, e := range events {
+			fmt.Fprintf(&b, "  - %s %s %s -> %s\n", getString(e, "at", ""),
+				getString(e, "task", ""), getString(e, "from", "∅"), getString(e, "to", ""))
+		}
 	}
 	return b.String()
 }
@@ -2556,6 +2681,8 @@ positional arguments:
     monitor             统一实时面板：队列/运行/结果（--once 单次查看）
     callback            任务完成邮件唤醒配置与测试
     cancel              取消排队中或运行中的任务
+    review              审查任务：--approve 通过 / --reject 拒绝（可 --rework 自动返工）
+    events              查看任务状态流转事件日志
     merge               审查通过后合并任务分支到默认分支
     cost                成本账本：按任务/模型汇总耗时与 token
 
@@ -2611,6 +2738,7 @@ options:
   --model MODEL
   --effort {low,medium,high,xhigh,max}
   --accept ACCEPT       验收命令，可重复
+  --depends-on TASK_ID  依赖任务 id，可重复；依赖 merged 后才领取
   --dry-run
 `,
 	"run-once": `usage: muserquest run-once [-h] project
@@ -2656,6 +2784,23 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --cleanup             合并后删除任务 worktree 与分支（默认保留）
+`,
+	"review": `usage: muserquest review [-h] (--approve | --reject) [--rework]
+                          [--note NOTE] [--reviewer NAME] project task_id
+
+options:
+  -h, --help            show this help message and exit
+  --approve             审查通过，记录代码指纹后可 merge
+  --reject              审查拒绝
+  --rework              拒绝时自动生成返工任务（上限 3 轮）
+  --note NOTE           审查意见
+  --reviewer NAME       审查者（默认 MuserQuest）
+`,
+	"events": `usage: muserquest events [-h] [--limit N] project
+
+options:
+  -h, --help            show this help message and exit
+  --limit N             显示最近 N 条事件（默认 50）
 `,
 	"cost": `usage: muserquest cost [-h] project
 
@@ -2842,7 +2987,8 @@ func run(args []string) int {
 			"prompt": {kind: "string"}, "agent": agentChoice,
 			"model":  {kind: "string"},
 			"effort": {kind: "string", choices: []string{"low", "medium", "high", "xhigh", "max"}},
-			"accept": {kind: "repeat"}, "dry-run": {kind: "bool"},
+			"accept": {kind: "repeat"}, "depends-on": {kind: "repeat"},
+			"dry-run": {kind: "bool"},
 		})
 		if err != nil {
 			return fail(err)
@@ -2855,6 +3001,7 @@ func run(args []string) int {
 			title: p.flags["title"], prompt: p.flags["prompt"],
 			agent: p.flags["agent"], model: p.flags["model"],
 			effort: p.flags["effort"], accept: p.repeats["accept"],
+			depends: p.repeats["depends-on"],
 			dryRun: p.bools["dry-run"],
 		})
 	case "run-once":
@@ -2926,6 +3073,40 @@ func run(args []string) int {
 			return fail(fmt.Errorf("merge 需要项目路径和任务 id"))
 		}
 		return cmdMerge(p.positional[0], p.positional[1], p.bools["cleanup"])
+	case "review":
+		p, err := parseFlags(rest, map[string]flagSpec{
+			"approve": {kind: "bool"}, "reject": {kind: "bool"},
+			"rework": {kind: "bool"}, "note": {kind: "string"},
+			"reviewer": {kind: "string"},
+		})
+		if err != nil {
+			return fail(err)
+		}
+		if len(p.positional) != 2 {
+			return fail(fmt.Errorf("review 需要项目路径和任务 id"))
+		}
+		return cmdReview(p.positional[0], p.positional[1], reviewOptions{
+			approve: p.bools["approve"], reject: p.bools["reject"],
+			rework: p.bools["rework"], note: p.flags["note"],
+			reviewer: p.flags["reviewer"],
+		})
+	case "events":
+		p, err := parseFlags(rest, map[string]flagSpec{"limit": {kind: "string"}})
+		if err != nil {
+			return fail(err)
+		}
+		if len(p.positional) != 1 {
+			return fail(fmt.Errorf("events 需要一个项目路径"))
+		}
+		limit := 50
+		if v, ok := p.flags["limit"]; ok {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 10000 {
+				return fail(fmt.Errorf("--limit 必须是 1 到 10000 的整数"))
+			}
+			limit = n
+		}
+		return cmdEvents(p.positional[0], limit)
 	case "cost":
 		p, err := parseFlags(rest, map[string]flagSpec{})
 		if err != nil {

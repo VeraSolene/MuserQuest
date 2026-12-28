@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1 - 2026-12-28
+- Coordinator 状态机显式化：`queued → running → needs_review → approved/rejected → merged`，及 failed/cancelled/acceptance_failed/scope_violation/blocked 终态，非法流转拒绝。新增 `muserquest review <project> <task-id> --approve|--reject --note "..."` 记录审查结论、审查者、时间与被审代码指纹（分支提交 + worktree diff 哈希）；`merge` 必须 approved 且指纹一致，代码变更后审批失效需重审。旧 needs_review 任务无审批记录时 merge 拒绝并提示先 review（行为变更：merge 前必须先 review --approve）。
+- 自动返工：`review --reject --rework` 自动生成返工任务入队（携带原任务、审查意见、allowed_paths），`rework_of` 关联可追溯，轮次上限 3，超限停止并明确报告。
+- 依赖调度：`enqueue --depends-on <task-id>`（可多个），Bridge 只领取依赖已 merged 的任务（approved 代码未进默认分支，下游会基于旧代码）；依赖失败/取消时下游标记 blocked 并在 monitor 显示；循环依赖入队拒绝。
+- Coordinator 事件日志：`.muserquest/events.jsonl` 追加记录状态流转（不含令牌/密码），`muserquest events <project>` 查看，monitor 显示最近事件。review/rework/blocked 事件复用邮件回调通知（未配置跳过）。
+
 ## 0.7.0 - 2026-12-28
 - `muserquest monitor <project>` 统一实时面板进主仓库：队列/运行中（耗时、超时上限、最近日志行、卡住检测）/最近结果，每 2 秒刷新，Ctrl+C 退出；`--once` 单次快照。旧 `status` 命令（含 `--watch`）移除，由 monitor 完全替代。
 - Bridge 邮件即时唤醒：`muserquest callback setup/test/status` 配置后，任务进入终态即从已验证发件地址经 SMTP（STARTTLS）发邮件到 Muse 邮箱，主题 `[MuserQuest] <task-id> <status>`，正文带派工时生成的一次性令牌、项目路径与结果摘要。SMTP 应用专用密码只存本机 config.json（0600），不进日志/结果/邮件；未配置完全跳过，发送失败只记日志不影响结果。

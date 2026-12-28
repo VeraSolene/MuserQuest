@@ -86,6 +86,7 @@ muserquest run-once ~/Projects/MyApp
 muserquest monitor ~/Projects/MyApp
 muserquest monitor ~/Projects/MyApp --once
 muserquest cancel ~/Projects/MyApp <task-id>
+muserquest review ~/Projects/MyApp <task-id> --approve --note "review note"
 muserquest merge ~/Projects/MyApp <task-id>
 muserquest cost ~/Projects/MyApp
 ```
@@ -97,6 +98,8 @@ Codex workers prefer the app-server enhanced mode (incremental token/diff events
 Optional email wake-up: after `muserquest callback setup`, the bridge emails your Muse mailbox from your verified sender address when a task finishes, carrying a one-time token so MuserQuest reviews immediately. Unconfigured means skipped; send failures only log and never change results. The SMTP app password stays in local `~/.muserquest/config.json` (mode 0600) — never paste it into chat.
 
 Each task runs on a `muserquest/<task-id>-<name>` branch in an isolated worktree. Results are written to `.muserquest/results/` for review before merge.
+
+Task state machine: `queued -> running -> needs_review -> approved/rejected -> merged`; illegal transitions are refused. `review --approve` records the decision plus a fingerprint of the reviewed code — any later code change invalidates the approval. `review --reject --rework` auto-queues a rework task (original task + review note, max 3 rounds). `enqueue --depends-on <task-id>` declares dependencies, claimed only after dependencies are `merged` (approved code is not on the base branch yet); a failed/cancelled dependency marks downstream tasks `blocked` in monitor, and dependency cycles are refused at enqueue. Transitions append to `.muserquest/events.jsonl`; see `muserquest events <project>`.
 
 `cancel` stops a queued or running task (terminates the worker process group, marks the result cancelled, keeps worktree and log). After review, `merge` merges into the default branch (trial merge first; conflicts abort cleanly; `--cleanup` removes the task worktree and branch). `cost` summarizes duration and token usage per task and model (unknown when the worker does not report tokens; never estimated).
 

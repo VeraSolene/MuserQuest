@@ -102,6 +102,7 @@ muserquest bridge daemon
 muserquest monitor ~/Projects/MyApp
 muserquest monitor ~/Projects/MyApp --once
 muserquest cancel ~/Projects/MyApp <task-id>
+muserquest review ~/Projects/MyApp <task-id> --approve --note "审查意见"
 muserquest merge ~/Projects/MyApp <task-id>
 muserquest cost ~/Projects/MyApp
 ```
@@ -110,7 +111,9 @@ muserquest cost ~/Projects/MyApp
 
 每个任务在 `muserquest/<task-id>-<name>` 分支和独立 worktree 中执行，结果写入 `.muserquest/results/`，等待 MuserQuest 审查后再合并。
 
-`cancel` 叫停排队中或运行中的任务（终止 Worker 进程组，结果标记 cancelled，worktree 与日志保留）；审查通过后 `merge` 一键合并到默认分支（先试合并查冲突，冲突中止不留半合并状态，`--cleanup` 同时清理 worktree 与分支）；`cost` 按任务与模型汇总耗时和 token 用量（Worker 未报告 token 时记未知，不估算）。
+任务状态机：`queued → running → needs_review → approved/rejected → merged`，非法流转会被拒绝。`review --approve` 记录审查结论与被审代码指纹，代码变更后审批失效需重审；`review --reject --rework` 自动生成返工任务（携带原任务与审查意见，上限 3 轮）。`enqueue --depends-on <task-id>` 声明依赖，依赖任务 merged 后才领取（approved 还没进默认分支，下游 worktree 会基于旧代码，所以等 merged）；依赖失败/取消时下游标记 `blocked` 并在 monitor 显示；循环依赖入队时拒绝。状态流转追加记录到 `.muserquest/events.jsonl`，`muserquest events <project>` 查看，monitor 显示最近事件。
+
+`cancel` 叫停排队中或运行中的任务（终止 Worker 进程组，结果标记 cancelled，worktree 与日志保留）；审查通过（approved）后 `merge` 一键合并到默认分支（先试合并查冲突，冲突中止不留半合并状态，`--cleanup` 同时清理 worktree 与分支）；`cost` 按任务与模型汇总耗时和 token 用量（Worker 未报告 token 时记未知，不估算）。
 
 Codex Worker 优先使用 app-server 增强模式（增量 token 与 diff 事件实时写入日志），启动或协议失败自动回退普通 exec，不会因增强模式失败导致任务失败；项目配置 `codex_app_server: false` 可关闭。
 
