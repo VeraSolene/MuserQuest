@@ -100,7 +100,10 @@ muserquest enqueue ~/Projects/MyApp \
 muserquest run-once ~/Projects/MyApp
 muserquest bridge daemon
 muserquest status ~/Projects/MyApp
+muserquest status ~/Projects/MyApp --watch
 ```
+
+`status` 显示队列、运行中任务（已运行时长、超时上限、最近日志行，日志长时间无输出会标记“疑似卡住”）和最近结果（验收与改动摘要）；加 `--watch` 每 2 秒实时刷新，Ctrl+C 退出。
 
 每个任务在 `muserquest/<task-id>-<name>` 分支和独立 worktree 中执行，结果写入 `.muserquest/results/`，等待 MuserQuest 审查后再合并。
 

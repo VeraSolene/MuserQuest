@@ -84,7 +84,10 @@ muserquest enqueue ~/Projects/MyApp \
 
 muserquest run-once ~/Projects/MyApp
 muserquest status ~/Projects/MyApp
+muserquest status ~/Projects/MyApp --watch
 ```
+
+`status` shows the queue, running tasks (elapsed time, timeout limit, latest log line, with a "possibly stuck" hint when the log goes quiet), and recent results (acceptance and change summary). Add `--watch` to refresh every 2 seconds; Ctrl+C exits.
 
 Each task runs on a `muserquest/<task-id>-<name>` branch in an isolated worktree. Results are written to `.muserquest/results/` for review before merge.
 

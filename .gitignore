@@ -2,3 +2,4 @@ dist/
 *.exe
 muserquest
 .DS_Store
+website/

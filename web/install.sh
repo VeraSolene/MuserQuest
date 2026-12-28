@@ -20,7 +20,7 @@
 #               $BASE/v<version>/SHA256SUMS-binaries-<version>.txt
 set -eu
 
-VERSION="${MUSERQUEST_VERSION:-0.4.0}"
+VERSION="${MUSERQUEST_VERSION:-0.5.0}"
 BASE="${MUSERQUEST_DOWNLOAD_BASE:-https://muser.quest/releases}"
 AGENT="${MUSERQUEST_AGENT:-}"
 DAEMON="${MUSERQUEST_DAEMON:-0}"

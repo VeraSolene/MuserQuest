@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0 - 2026-12-28
+- `muserquest status <project> --watch` 实时状态：每 2 秒清屏刷新（`--interval` 可调），显示队列排队时长、运行中任务已运行时长/超时上限/最近一行日志、最近结果的验收与改动摘要；Ctrl+C 退出。
+- 卡住检测：运行中任务日志超过 5 分钟无新输出标记“疑似卡住”（`--stuck-minutes` 可调），超过任务 timeout 标记“已超时”；只提示，不自动杀进程。
+- 任务日志改为实时流式落盘，普通 `status` 同步显示运行中任务时长与最近日志行；结果行增加验收通过与否、改动文件数与 diff 摘要。
+
 ## 0.4.0 - 2026-12-28
 - 纯本地模式：初始化只用本地目录 + Git + JSON 状态，移除 GitHub 集成（init 的 --github 等参数与建仓/绑定逻辑删除，doctor 不再检查 gh）；用户不需要代码托管账号。旧配置中的 github 字段会被忽略。
 - Worker 只支持 CLI 型：Codex、Claude、新增 Gemini CLI、OpenCode（可接 DeepSeek/GLM/Kimi/Qwen 等多家模型）。API 型模型不能执行 shell，不作为 Worker 提供。

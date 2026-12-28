@@ -1,5 +1,7 @@
 # MuserQuest 官网与开源发布计划
 
+> **2026-12-28 更新（superseded）**：Vera 决定删除全部附加社区功能（邀请码广场/一键分发/Muse 空间/资讯/教程/政策页），不再使用数据库；官网为纯产品站，只保留 MuserQuest 介绍、安装与使用方法（首页 + /docs/，中英双语，纯静态，无 D1/Turnstile/Functions）。下文社区功能与相关发布计划为历史记录，已被本条取代，不再执行。
+
 官网：https://muser.quest
 当前版本：v0.4.0（Go 单文件版；纯本地 JSON+Git、已移除 GitHub 集成；Worker 扩展为 Codex/Claude/Gemini/OpenCode CLI 型 + DeepSeek/GLM/Kimi/Qwen/自定义 API 型，2026-12-28 完成，19 项测试通过）
 状态：规划阶段，尚未公开仓库、尚未部署官网、尚未完成 Mac/Windows 实机验证。
@@ -179,3 +181,5 @@ MuserQuest
 5. Muse 教程：手机端/桌面端安装与等候名单排查，只走官方渠道，不提供 VPN、不教伪造地区或身份。
 
 架构影响：官网由纯静态站升级为 Cloudflare Pages + Workers/Pages Functions + D1 + R2 + Turnstile + Cron。2026-12-28 已决定五个功能首版全部上线，v0.3.0 预览版可因此推迟；内部开发顺序见规格文档第 11 节。登录已决定为混合方案：邀请码免登录提交，Muse 空间邮箱登录；邀请码禁止售卖、只允许免费分享；品牌以 MuserQuest 为主，社区功能做子栏目。待决定：审核投入（已有默认方案）。
+
+> 开源范围（2026-12-28 Vera 决定）：仅 MuserQuest 核心源码开源（GitHub 仓库内容）；官网与社区功能代码不开源，website/ 已加入 .gitignore，不得提交到公开仓库。

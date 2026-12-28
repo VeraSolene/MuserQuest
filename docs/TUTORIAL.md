@@ -195,7 +195,7 @@ muserquest doctor
 
 ```text
 MuserQuest 环境检查（https://muser.quest）
-操作系统：macOS arm64 / MuserQuest 0.4.0
+操作系统：macOS arm64 / MuserQuest 0.5.0
 默认执行 Worker：codex
 ✓ Git：git version ...
 可用 Worker（muserquest setup --agent <名称> 选择）：
@@ -487,7 +487,10 @@ muserquest service uninstall
 
 ```bash
 muserquest status ~/Projects/MyApp
+muserquest status ~/Projects/MyApp --watch
 ```
+
+普通 `status` 显示队列（排队时长）、运行中任务（已运行时长、超时上限、最近一行日志）和最近结果（验收通过与否、改动文件数、diff 摘要）。`--watch` 每 2 秒清屏刷新一次（`--interval 秒数` 可调），Ctrl+C 退出。运行中任务的日志超过 5 分钟无新输出会标记“疑似卡住”（`--stuck-minutes 分钟` 可调），超过任务超时上限标记“已超时”；只提示，不会自动杀掉 Worker。
 
 结果文件位于：
 

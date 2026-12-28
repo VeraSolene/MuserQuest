@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 var testBinary string
@@ -491,5 +492,111 @@ func TestOldConfigAPIDefaultMigrationHint(t *testing.T) {
 	out, code = runCLI(t, env, "setup")
 	if !strings.Contains(out, "已移除") {
 		t.Fatalf("setup must give migration hint code=%d out=%s", code, out)
+	}
+}
+
+func TestFormatDuration(t *testing.T) {
+	cases := map[time.Duration]string{
+		0: "0秒", 45 * time.Second: "45秒", 125 * time.Second: "2分05秒",
+		3725 * time.Second: "1时02分", 90000 * time.Second: "1天1时",
+		-time.Second: "0秒",
+	}
+	for in, want := range cases {
+		if got := formatDuration(in); got != want {
+			t.Fatalf("formatDuration(%v)=%q want %q", in, got, want)
+		}
+	}
+}
+
+func TestStuckHint(t *testing.T) {
+	if got := stuckHint(2*time.Hour, time.Minute, time.Hour, 5*time.Minute, true); got != "已超时" {
+		t.Fatalf("overtime: %q", got)
+	}
+	if got := stuckHint(10*time.Minute, 6*time.Minute, time.Hour, 5*time.Minute, true); got != "疑似卡住" {
+		t.Fatalf("stuck: %q", got)
+	}
+	if got := stuckHint(10*time.Minute, time.Minute, time.Hour, 5*time.Minute, true); got != "" {
+		t.Fatalf("healthy: %q", got)
+	}
+	if got := stuckHint(10*time.Minute, time.Hour, time.Hour, 5*time.Minute, false); got != "" {
+		t.Fatalf("no log must not be stuck: %q", got)
+	}
+}
+
+func TestLastLogLine(t *testing.T) {
+	dir := t.TempDir()
+	if _, _, ok := lastLogLine(filepath.Join(dir, "missing.log")); ok {
+		t.Fatal("missing log must report not ok")
+	}
+	p := filepath.Join(dir, "a.log")
+	_ = os.WriteFile(p, []byte("first\n\x00\x01binary\xff line\n\nlast line here\n\n"), 0o644)
+	line, _, ok := lastLogLine(p)
+	if !ok || line != "last line here" {
+		t.Fatalf("line=%q ok=%v", line, ok)
+	}
+	_ = os.WriteFile(p, []byte(strings.Repeat("x", 500)+"\n"), 0o644)
+	line, _, _ = lastLogLine(p)
+	if len([]rune(line)) > 121 {
+		t.Fatalf("long line not truncated: %d runes", len([]rune(line)))
+	}
+	// Oversized log: only the tail is read, last line still found.
+	big := strings.Repeat("padding line\n", 20000) + "tail-marker\n"
+	_ = os.WriteFile(p, []byte(big), 0o644)
+	line, _, ok = lastLogLine(p)
+	if !ok || line != "tail-marker" {
+		t.Fatalf("big log line=%q ok=%v", line, ok)
+	}
+}
+
+func TestRenderStatusWatchView(t *testing.T) {
+	project := t.TempDir()
+	dirs := ensureProjectDirs(project)
+	nowT := time.Now()
+	write := func(path string, data jsonMap) {
+		if err := writeJSON(path, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(dirs.queue, "q1.json"), jsonMap{
+		"id": "q1", "title": "排队任务", "agent": "codex", "model": "gpt-6.2-sol",
+		"created_at": nowT.Add(-3 * time.Minute).UTC().Format(time.RFC3339Nano),
+	})
+	write(filepath.Join(dirs.running, "r1.json"), jsonMap{
+		"id": "r1", "title": "运行任务", "agent": "claude", "model": "sonnet",
+		"timeout_seconds": 3600,
+		"started_at":      nowT.Add(-10 * time.Minute).UTC().Format(time.RFC3339Nano),
+	})
+	logPath := filepath.Join(dirs.logs, "r1.log")
+	_ = os.WriteFile(logPath, []byte("working...\ncompiling package foo\n"), 0o644)
+	old := nowT.Add(-6 * time.Minute)
+	_ = os.Chtimes(logPath, old, old)
+	write(filepath.Join(dirs.results, "d1.json"), jsonMap{
+		"id": "d1", "title": "完成任务", "status": "needs_review",
+		"acceptance":    []any{jsonMap{"command": "go test", "exit_code": float64(0)}},
+		"changed_files": []any{"a.go", "b.go"},
+		"diff_stat":     " a.go | 2 +-\n b.go | 1 +",
+	})
+	out := renderStatus(project, 5*time.Minute, 5, nowT)
+	for _, want := range []string{
+		"queue: 1", "已排队 3分", "running: 1", "已运行 10分",
+		"超时上限 1时00分", "疑似卡住", "最近日志：compiling package foo",
+		"results: 1", "needs_review", "验收：通过", "改动 2 个文件",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("renderStatus missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestResultSummaries(t *testing.T) {
+	if got := acceptanceSummary(jsonMap{}); got != "验收：无" {
+		t.Fatalf("no acceptance: %q", got)
+	}
+	failed := jsonMap{"acceptance": []any{jsonMap{"exit_code": float64(1)}}}
+	if got := acceptanceSummary(failed); got != "验收：未通过" {
+		t.Fatalf("failed acceptance: %q", got)
+	}
+	if got := diffStatSummary(jsonMap{"diff_stat": " a.go | 1 +"}); got != "a.go | 1 +" {
+		t.Fatalf("diff stat: %q", got)
 	}
 }

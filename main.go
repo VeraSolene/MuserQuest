@@ -33,7 +33,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.4.0"
+const version = "0.5.0"
 
 //go:embed templates/*.md
 var templateFS embed.FS
@@ -250,6 +250,25 @@ type cmdResult struct {
 }
 
 func runCmd(timeout time.Duration, dir, input, name string, args ...string) cmdResult {
+	return runCmdTee(timeout, dir, input, nil, name, args...)
+}
+
+// lockedWriter serializes concurrent stdout/stderr writes to one log file.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+// runCmdTee is runCmd plus live streaming of stdout/stderr to logW (when
+// non-nil) so `status --watch` can show the latest log line and detect a
+// worker that stopped producing output. Captured output is unchanged.
+func runCmdTee(timeout time.Duration, dir, input string, logW io.Writer, name string, args ...string) cmdResult {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
@@ -260,8 +279,14 @@ func runCmd(timeout time.Duration, dir, input, name string, args ...string) cmdR
 		cmd.Stdin = strings.NewReader(input)
 	}
 	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
+	if logW != nil {
+		lw := &lockedWriter{w: logW}
+		cmd.Stdout = io.MultiWriter(&outBuf, lw)
+		cmd.Stderr = io.MultiWriter(&errBuf, lw)
+	} else {
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+	}
 	err := cmd.Run()
 	res := cmdResult{stdout: outBuf.String(), stderr: errBuf.String()}
 	if err != nil {
@@ -280,10 +305,14 @@ func runCmd(timeout time.Duration, dir, input, name string, args ...string) cmdR
 }
 
 func runShell(timeout time.Duration, dir, command string) cmdResult {
+	return runShellTee(timeout, dir, command, nil)
+}
+
+func runShellTee(timeout time.Duration, dir, command string, logW io.Writer) cmdResult {
 	if runtime.GOOS == "windows" {
-		return runCmd(timeout, dir, "", "cmd", "/c", command)
+		return runCmdTee(timeout, dir, "", logW, "cmd", "/c", command)
 	}
-	return runCmd(timeout, dir, "", "sh", "-c", command)
+	return runCmdTee(timeout, dir, "", logW, "sh", "-c", command)
 }
 
 func git(project string, timeout time.Duration, args ...string) cmdResult {
@@ -1344,7 +1373,22 @@ func executeTask(project, claimed string) taskResult {
 		StartedAt: started, Status: "failed", Acceptance: []acceptanceResult{},
 		ChangedFiles: []string{}, Log: logPath,
 	}
-	logLines := []string{fmt.Sprintf("[%s] task %s %s", started, task["id"], task["title"])}
+	// Record the start time in the claimed file and stream the log to
+	// disk live, so `status --watch` can show elapsed time, the latest
+	// log line, and stuck detection while the worker is still running.
+	task["started_at"] = started
+	_ = writeJSON(claimed, task)
+	logFile, _ := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	var logW io.Writer
+	if logFile != nil {
+		logW = logFile
+	}
+	logLine := func(line string) {
+		if logFile != nil {
+			fmt.Fprintln(logFile, line)
+		}
+	}
+	logLine(fmt.Sprintf("[%s] task %s %s", started, task["id"], task["title"]))
 	timeoutSec, _ := toInt(task["timeout_seconds"])
 	timeout := time.Duration(timeoutSec) * time.Second
 
@@ -1363,7 +1407,7 @@ func executeTask(project, claimed string) taskResult {
 		if dry, _ := task["dry_run"].(bool); dry {
 			out := "dry_run: 未调用 Agent"
 			result.AgentOutput = &out
-			logLines = append(logLines, "dry_run: skipped agent")
+			logLine("dry_run: skipped agent")
 		} else {
 			template, ok := agentCommand(cfg, task["agent"].(string))
 			if !ok {
@@ -1389,18 +1433,17 @@ func executeTask(project, claimed string) taskResult {
 			}
 			cmd[0] = exe
 			// Log the template, not the substituted prompt.
-			logLines = append(logLines, "command: "+strings.Join(template, " "))
-			logLines = append(logLines, fmt.Sprintf("worker binary: %s (%s)", exe, source))
+			logLine("command: " + strings.Join(template, " "))
+			logLine(fmt.Sprintf("worker binary: %s (%s)", exe, source))
 			stdin := prompt
 			if promptInArg {
 				stdin = ""
 			}
-			p := runCmd(timeout, worktree, stdin, cmd[0], cmd[1:]...)
+			p := runCmdTee(timeout, worktree, stdin, logW, cmd[0], cmd[1:]...)
 			code := p.code
 			result.AgentExitCode = &code
 			out := tail(p.stdout, 20000)
 			result.AgentOutput = &out
-			logLines = append(logLines, p.stdout, p.stderr)
 			if p.err == context.DeadlineExceeded {
 				return context.DeadlineExceeded
 			}
@@ -1419,13 +1462,14 @@ func executeTask(project, claimed string) taskResult {
 			result.DiffStat = diffStat(worktree)
 			result.Status = "scope_violation"
 			result.Error = "改动超出 allowed_paths：" + strings.Join(violations, ", ")
-			logLines = append(logLines, "ERROR: "+result.Error)
+			logLine("ERROR: " + result.Error)
 			return errScopeViolation
 		}
 		allOK := true
 		acceptance, _ := toStringSlice(task["acceptance_commands"])
 		for _, command := range acceptance {
-			p := runShell(timeout, worktree, command)
+			logLine("$ " + command)
+			p := runShellTee(timeout, worktree, command, logW)
 			if p.code != 0 {
 				allOK = false
 			}
@@ -1433,7 +1477,6 @@ func executeTask(project, claimed string) taskResult {
 				Command: command, ExitCode: p.code,
 				OutputTail: tail(p.stdout+p.stderr, 8000),
 			})
-			logLines = append(logLines, fmt.Sprintf("$ %s\n%s%s", command, p.stdout, p.stderr))
 			if p.err == context.DeadlineExceeded {
 				return context.DeadlineExceeded
 			}
@@ -1453,13 +1496,15 @@ func executeTask(project, claimed string) taskResult {
 		// status/error already recorded; worktree kept for review
 	case errors.Is(runErr, context.DeadlineExceeded):
 		result.Error = "任务超时"
-		logLines = append(logLines, "ERROR: timeout")
+		logLine("ERROR: timeout")
 	default:
 		result.Error = runErr.Error()
-		logLines = append(logLines, "ERROR: "+runErr.Error())
+		logLine("ERROR: " + runErr.Error())
 	}
 	result.FinishedAt = now()
-	_ = os.WriteFile(logPath, []byte(strings.Join(logLines, "\n")), 0o644)
+	if logFile != nil {
+		_ = logFile.Close()
+	}
 	_ = writeJSON(filepath.Join(dirs.results, task["id"].(string)+".json"), result)
 	_ = os.Remove(claimed)
 	return result
@@ -1568,24 +1613,261 @@ func cmdDaemon() int {
 	}
 }
 
-func cmdStatus(project string) int {
-	project = absPath(project)
-	dirs := ensureProjectDirs(project)
-	fmt.Printf("项目：%s\n", project)
-	for _, item := range []struct{ key, dir string }{
-		{"queue", dirs.queue}, {"running", dirs.running}, {"results", dirs.results},
-	} {
-		files, _ := filepath.Glob(filepath.Join(item.dir, "*.json"))
-		sort.Strings(files)
-		fmt.Printf("%s: %d\n", item.key, len(files))
-		start := max(0, len(files)-10)
-		for _, f := range files[start:] {
-			data, _ := readJSON(f, jsonMap{}).(jsonMap)
-			id := getString(data, "id", strings.TrimSuffix(filepath.Base(f), ".json"))
-			fmt.Printf("  - %s %s %s\n", id, getString(data, "status", ""), getString(data, "title", ""))
+// ---- status / watch ----
+
+func formatDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	sec := int(d.Seconds())
+	switch {
+	case sec < 60:
+		return fmt.Sprintf("%d秒", sec)
+	case sec < 3600:
+		return fmt.Sprintf("%d分%02d秒", sec/60, sec%60)
+	case sec < 86400:
+		return fmt.Sprintf("%d时%02d分", sec/3600, (sec%3600)/60)
+	default:
+		return fmt.Sprintf("%d天%d时", sec/86400, (sec%86400)/3600)
+	}
+}
+
+func parseTimeValue(v any) (time.Time, bool) {
+	s, ok := v.(string)
+	if !ok || s == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+// lastLogLine returns the last non-empty line of a log file plus its
+// modification time. It reads only the tail, tolerates missing/oversized/
+// binary content, strips control characters, and truncates long lines.
+func lastLogLine(path string) (string, time.Time, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", time.Time{}, false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		return "", time.Time{}, false
+	}
+	const tailBytes = 64 * 1024
+	start := info.Size() - tailBytes
+	if start < 0 {
+		start = 0
+	}
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return "", info.ModTime(), false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, tailBytes))
+	if err != nil {
+		return "", info.ModTime(), false
+	}
+	lines := strings.Split(string(data), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := sanitizeLogLine(lines[i])
+		if line != "" {
+			return truncateRunes(line, 120), info.ModTime(), true
 		}
 	}
-	return 0
+	return "", info.ModTime(), false
+}
+
+func sanitizeLogLine(s string) string {
+	s = strings.ToValidUTF8(s, "�")
+	var b strings.Builder
+	for _, r := range s {
+		if r == '\t' {
+			b.WriteRune(' ')
+		} else if r >= 0x20 && r != 0x7f {
+			b.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+
+// stuckHint classifies a running task: overtime beats stuck. It only
+// reports; watch never kills a worker.
+func stuckHint(elapsed, sinceLog, timeout, stuckAfter time.Duration, hasLog bool) string {
+	if timeout > 0 && elapsed > timeout {
+		return "已超时"
+	}
+	if hasLog && stuckAfter > 0 && sinceLog > stuckAfter {
+		return "疑似卡住"
+	}
+	return ""
+}
+
+func acceptanceSummary(data jsonMap) string {
+	raw, ok := data["acceptance"].([]any)
+	if !ok || len(raw) == 0 {
+		return "验收：无"
+	}
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if code, ok := toInt(m["exit_code"]); ok && code != 0 {
+			return "验收：未通过"
+		}
+	}
+	return "验收：通过"
+}
+
+func diffStatSummary(data jsonMap) string {
+	stat := strings.TrimSpace(getString(data, "diff_stat", ""))
+	if stat == "" {
+		return ""
+	}
+	lines := strings.Split(stat, "\n")
+	first := strings.TrimSpace(lines[0])
+	if len(lines) > 1 {
+		return fmt.Sprintf("%s …（共%d行）", truncateRunes(first, 80), len(lines))
+	}
+	return truncateRunes(first, 80)
+}
+
+func listTaskFiles(dir string) []string {
+	files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+	sort.Strings(files)
+	return files
+}
+
+func taskIDOf(data jsonMap, path string) string {
+	return getString(data, "id", strings.TrimSuffix(filepath.Base(path), ".json"))
+}
+
+// renderStatus builds the status view. It only reads files; watch mode
+// re-renders it on an interval and never writes anything.
+func renderStatus(project string, stuckAfter time.Duration, resultLimit int, nowT time.Time) string {
+	dirs := dirsFor(project)
+	var b strings.Builder
+	fmt.Fprintf(&b, "项目：%s\n", project)
+
+	queue := listTaskFiles(dirs.queue)
+	fmt.Fprintf(&b, "queue: %d\n", len(queue))
+	for _, f := range queue {
+		data, _ := readJSON(f, jsonMap{}).(jsonMap)
+		waited := ""
+		if created, ok := parseTimeValue(data["created_at"]); ok {
+			waited = "，已排队 " + formatDuration(nowT.Sub(created))
+		}
+		fmt.Fprintf(&b, "  - %s %s（%s / %s%s）\n",
+			taskIDOf(data, f), getString(data, "title", ""),
+			getString(data, "agent", ""), getString(data, "model", ""), waited)
+	}
+
+	running := listTaskFiles(dirs.running)
+	fmt.Fprintf(&b, "running: %d\n", len(running))
+	for _, f := range running {
+		data, _ := readJSON(f, jsonMap{}).(jsonMap)
+		id := taskIDOf(data, f)
+		started, ok := parseTimeValue(data["started_at"])
+		if !ok {
+			if info, err := os.Stat(f); err == nil {
+				started, ok = info.ModTime(), true
+			}
+		}
+		elapsed := time.Duration(0)
+		if ok {
+			elapsed = nowT.Sub(started)
+		}
+		timeoutSec, _ := toInt(data["timeout_seconds"])
+		timeout := time.Duration(timeoutSec) * time.Second
+		// Log path is derived from the validated task id, never from
+		// file contents, so a crafted JSON cannot point watch elsewhere.
+		line, logMod, hasLog := "", time.Time{}, false
+		if taskIDRe.MatchString(id) && !strings.Contains(id, "..") {
+			line, logMod, hasLog = lastLogLine(filepath.Join(dirs.logs, id+".log"))
+		}
+		sinceLog := time.Duration(0)
+		if hasLog {
+			sinceLog = nowT.Sub(logMod)
+		}
+		hint := stuckHint(elapsed, sinceLog, timeout, stuckAfter, hasLog)
+		timeoutText := ""
+		if timeout > 0 {
+			timeoutText = " / 超时上限 " + formatDuration(timeout)
+		}
+		hintText := ""
+		if hint != "" {
+			hintText = " ⚠ " + hint
+			if hint == "疑似卡住" {
+				hintText += fmt.Sprintf("（日志 %s 无新输出）", formatDuration(sinceLog))
+			}
+		}
+		fmt.Fprintf(&b, "  - %s %s（%s / %s，已运行 %s%s）%s\n",
+			id, getString(data, "title", ""),
+			getString(data, "agent", ""), getString(data, "model", ""),
+			formatDuration(elapsed), timeoutText, hintText)
+		if line != "" {
+			fmt.Fprintf(&b, "      最近日志：%s\n", line)
+		}
+	}
+
+	results := listTaskFiles(dirs.results)
+	fmt.Fprintf(&b, "results: %d\n", len(results))
+	start := max(0, len(results)-resultLimit)
+	for i := len(results) - 1; i >= start; i-- {
+		f := results[i]
+		data, _ := readJSON(f, jsonMap{}).(jsonMap)
+		changed, _ := data["changed_files"].([]any)
+		extra := acceptanceSummary(data) + fmt.Sprintf("，改动 %d 个文件", len(changed))
+		if stat := diffStatSummary(data); stat != "" {
+			extra += "，" + stat
+		}
+		fmt.Fprintf(&b, "  - %s %s %s（%s）\n",
+			taskIDOf(data, f), getString(data, "status", ""),
+			getString(data, "title", ""), extra)
+	}
+	return b.String()
+}
+
+type statusOptions struct {
+	watch        bool
+	intervalSec  int
+	stuckMinutes int
+}
+
+func cmdStatus(project string, o statusOptions) int {
+	project = absPath(project)
+	// Read-only: status/watch never create or modify project files.
+	stuckAfter := time.Duration(o.stuckMinutes) * time.Minute
+	if !o.watch {
+		fmt.Print(renderStatus(project, stuckAfter, 10, time.Now()))
+		return 0
+	}
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt)
+	defer signal.Stop(stop)
+	interval := time.Duration(o.intervalSec) * time.Second
+	for {
+		fmt.Print("\033[H\033[2J")
+		fmt.Printf("MuserQuest status --watch（每 %d 秒刷新，Ctrl+C 退出）%s\n",
+			o.intervalSec, time.Now().Format("15:04:05"))
+		fmt.Print(renderStatus(project, stuckAfter, 5, time.Now()))
+		select {
+		case <-stop:
+			fmt.Println("\n已退出 watch。")
+			return 0
+		case <-time.After(interval):
+		}
+	}
 }
 
 // ---- service ----
@@ -1814,13 +2096,18 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
 `,
-	"status": `usage: muserquest status [-h] project
+	"status": `usage: muserquest status [-h] [--watch] [--interval INTERVAL]
+                          [--stuck-minutes STUCK_MINUTES]
+                          project
 
 positional arguments:
   project
 
 options:
   -h, --help            show this help message and exit
+  --watch               每隔数秒清屏刷新队列/运行/结果，Ctrl+C 退出
+  --interval INTERVAL   watch 刷新间隔秒数（默认 2）
+  --stuck-minutes N     运行中任务日志超过 N 分钟无新输出标记疑似卡住（默认 5）
 `,
 }
 
@@ -2012,14 +2299,32 @@ func run(args []string) int {
 		fmt.Fprint(os.Stderr, subHelp["service"])
 		return 2
 	case "status":
-		p, err := parseFlags(rest, map[string]flagSpec{})
+		p, err := parseFlags(rest, map[string]flagSpec{
+			"watch": {kind: "bool"}, "interval": {kind: "string"},
+			"stuck-minutes": {kind: "string"},
+		})
 		if err != nil {
 			return fail(err)
 		}
 		if len(p.positional) != 1 {
 			return fail(fmt.Errorf("status 需要一个项目路径"))
 		}
-		return cmdStatus(p.positional[0])
+		o := statusOptions{watch: p.bools["watch"], intervalSec: 2, stuckMinutes: 5}
+		if v, ok := p.flags["interval"]; ok {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 3600 {
+				return fail(fmt.Errorf("--interval 必须是 1 到 3600 的整数秒"))
+			}
+			o.intervalSec = n
+		}
+		if v, ok := p.flags["stuck-minutes"]; ok {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 1440 {
+				return fail(fmt.Errorf("--stuck-minutes 必须是 1 到 1440 的整数"))
+			}
+			o.stuckMinutes = n
+		}
+		return cmdStatus(p.positional[0], o)
 	}
 	return 2
 }
