@@ -8,6 +8,11 @@ set -euo pipefail
 #   ./install.sh --agent codex   # choose Codex CLI
 #   ./install.sh --agent codex --daemon  # codex/claude/gemini/opencode
 #   ./install.sh --yes           # non-interactive defaults
+#
+# Environment overrides:
+#   MUSERQUEST_HOME       config/app dir (default: ~/.muserquest)
+#   MUSERQUEST_WORKSPACE  top-level workspace dir (default: ~/muserquest)
+#   MUSERQUEST_SKIP_MUSE_AUTH=1  skip the guided Muse allowed-folder step
 
 AGENT=""
 ENABLE_DAEMON=0
@@ -26,6 +31,64 @@ SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 MUSERQUEST_HOME="${MUSERQUEST_HOME:-$HOME/.muserquest}"
 APP_DIR="$MUSERQUEST_HOME/app"
 BIN_DIR="$HOME/.local/bin"
+WORKSPACE_DIR="${MUSERQUEST_WORKSPACE:-$HOME/muserquest}"
+
+create_workspace() {
+  if [ -e "$WORKSPACE_DIR" ] && [ ! -d "$WORKSPACE_DIR" ]; then
+    echo "错误：MuserQuest 工作目录不是目录：$WORKSPACE_DIR" >&2
+    exit 1
+  fi
+  if [ ! -d "$WORKSPACE_DIR" ]; then
+    mkdir -p "$WORKSPACE_DIR/projects"
+    echo "已创建 MuserQuest 顶层工作目录：$WORKSPACE_DIR"
+    echo "项目目录：$WORKSPACE_DIR/projects（每个开发项目使用独立子目录）"
+  else
+    # Never replace an existing workspace. Only add projects/ when the
+    # directory is still empty, so a source checkout at this path stays
+    # untouched.
+    if [ -z "$(ls -A "$WORKSPACE_DIR" 2>/dev/null || true)" ]; then
+      mkdir -p "$WORKSPACE_DIR/projects"
+    fi
+    echo "使用已有 MuserQuest 顶层工作目录：${WORKSPACE_DIR}（保留现有内容）"
+  fi
+}
+
+show_muse_authorization() {
+  echo "Muse 授权目录（让项目侧聊读取本地审查材料）："
+  echo "  目录：$WORKSPACE_DIR"
+  echo "  1. 打开 Muse → Settings → File system access → Allowed folders"
+  echo "  2. 点击 Add folder，选择上面的目录"
+  echo "  3. 确认列表中出现该目录；只授权这个 MuserQuest 目录，不要授权整个主目录"
+}
+
+muse_authorization_step() {
+  if [ "${MUSERQUEST_SKIP_MUSE_AUTH:-0}" = "1" ]; then
+    echo "已跳过 Muse 授权目录步骤（MUSERQUEST_SKIP_MUSE_AUTH=1）；稍后可手动授权：$WORKSPACE_DIR"
+    return 0
+  fi
+  show_muse_authorization
+  if [ "$(uname -s)" = "Darwin" ] && [ -d "/Applications/Muse.app" ] && [ "$YES" -eq 0 ]; then
+    if [ -r /dev/tty ]; then
+      printf "是否现在打开 Muse 完成目录授权？[Y/n] " >/dev/tty
+      IFS= read -r auth_answer < /dev/tty || auth_answer=""
+      case "$auth_answer" in
+        ""|y|Y|yes|YES)
+          open -a Muse >/dev/null 2>&1 || true
+          echo "已打开 Muse。请按上面的步骤添加目录：$WORKSPACE_DIR"
+          printf "完成授权后按回车继续安装…" >/dev/tty
+          IFS= read -r _ < /dev/tty || true
+          ;;
+        *)
+          echo "已跳过自动打开 Muse；请稍后按上面的步骤手动授权。"
+          ;;
+      esac
+    else
+      echo "（当前无交互终端，未自动打开 Muse；请稍后手动完成上面的授权步骤。）"
+    fi
+  elif [ "$YES" -eq 1 ]; then
+    echo "（--yes 模式不打开 Muse；请稍后手动完成上面的授权步骤。）"
+  fi
+}
 
 if [ ! -x "$SRC_DIR/muserquest" ]; then
   echo "未找到 muserquest 二进制。请下载与你的平台匹配的安装包（macOS 选 darwin，Linux 选 linux）。" >&2
@@ -47,6 +110,7 @@ if [ -d "$HOME/.musecode" ] && [ ! -e "$MUSERQUEST_HOME/config.json" ]; then
   [ -f "$HOME/.musecode/projects.json" ] && cp "$HOME/.musecode/projects.json" "$MUSERQUEST_HOME/projects.json"
   echo "已迁移旧版配置到 ${MUSERQUEST_HOME}（旧目录保留未删）。"
 fi
+create_workspace
 mkdir -p "$APP_DIR" "$BIN_DIR"
 # Remove legacy Python-era files when upgrading from <=0.2.2.
 rm -rf "$APP_DIR/bin" "$APP_DIR/tests"
@@ -93,8 +157,10 @@ if [ "$ENABLE_DAEMON" -eq 1 ]; then
   "$BIN_DIR/muserquest" service install || echo "后台服务安装未完成，可手动运行：muserquest bridge daemon"
 fi
 
+muse_authorization_step
+
 echo
 echo "下一步："
 echo "1) muserquest doctor"
-echo "2) muserquest init ~/Projects/MyApp --agent ${AGENT:-codex}"
+echo "2) muserquest init \"$WORKSPACE_DIR/projects/MyApp\" --agent ${AGENT:-codex}"
 echo "3) 对 MuserQuest 说：/muserquest + 你的需求"

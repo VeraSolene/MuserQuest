@@ -35,13 +35,13 @@ build_one() {
   local dir="$STAGE/$name"
   mkdir -p "$dir/docs"
   cp "$STAGE/bin/$asset" "$dir/$exe"
-  cp -R "$ROOT/templates" "$ROOT/examples" "$ROOT/bridge" "$dir/"
-  cp "$ROOT/docs/TUTORIAL.md" "$ROOT/docs/WORKFLOW.md" "$dir/docs/"
+  cp -R "$ROOT/templates" "$ROOT/examples" "$ROOT/bridge" "$ROOT/scripts" "$dir/"
+  cp -R "$ROOT/docs/." "$dir/docs/"
+  cp "$ROOT"/*.go "$ROOT/go.mod" "$dir/"
   cp "$ROOT/README.md" "$ROOT/README.en.md" "$ROOT/LICENSE" "$ROOT/CHANGELOG.md" \
      "$ROOT/CONTRIBUTING.md" "$ROOT/SECURITY.md" "$ROOT/VERSION" \
      "$ROOT/install.sh" "$ROOT/install.ps1" "$ROOT/uninstall.sh" "$ROOT/uninstall.ps1" \
-     "$ROOT/go.mod" "$ROOT/main.go" "$ROOT/main_test.go" \
-     "$ROOT/proc_unix.go" "$ROOT/proc_windows.go" "$dir/"
+     "$dir/"
   chmod +x "$dir/install.sh" "$dir/uninstall.sh" "$dir/$exe" || true
   if [ "$goos" = "windows" ]; then
     (cd "$STAGE" && zip -qr "$DIST/$name.zip" "$name")

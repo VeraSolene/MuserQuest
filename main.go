@@ -33,7 +33,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.7.1"
+const version = "0.7.2"
 
 //go:embed templates/*.md
 var templateFS embed.FS

@@ -117,6 +117,8 @@ MuserQuest 本身是单文件程序，**不需要预装 Go、Python 或其他运
 
 官网一键安装脚本是首选路径：一条命令完成下载、SHA256 校验和安装，不需要 Go 或 Python 环境。
 
+安装脚本会创建顶层工作目录 `~/muserquest`（可用 `MUSERQUEST_WORKSPACE` 覆盖）；全新或空目录同时创建 `projects/`，已有目录内容不会被覆盖。安装末尾会显示 Muse 授权目录步骤：打开 Muse 的 `Settings → File system access → Allowed folders → Add folder`，选择 `~/muserquest`。macOS 交互安装可选择立即打开 Muse 完成该步骤；`--yes`/非交互模式只打印指引，不会修改 Muse 设置；`MUSERQUEST_SKIP_MUSE_AUTH=1` 可跳过本次引导。实际授权仍需在 Muse 的目录选择器中由用户确认。
+
 ### 4.1 macOS
 
 打开“终端”运行：
@@ -195,7 +197,7 @@ muserquest doctor
 
 ```text
 MuserQuest 环境检查（https://muser.quest）
-操作系统：macOS arm64 / MuserQuest 0.6.0
+操作系统：macOS arm64 / MuserQuest 0.7.2
 默认执行 Worker：codex
 ✓ Git：git version ...
 可用 Worker（muserquest setup --agent <名称> 选择）：
@@ -264,7 +266,7 @@ muserquest doctor           # 查看每个 Worker 是否就绪及来源
 macOS / Linux：
 
 ```bash
-muserquest init ~/Projects/MyApp --agent codex
+muserquest init ~/muserquest/projects/MyApp --agent codex
 ```
 
 Windows PowerShell：
@@ -440,7 +442,7 @@ Astra Medium 仍失败或风险很高 -> Astra High
 ### 10.1 手动添加任务
 
 ```bash
-muserquest enqueue ~/Projects/MyApp \
+muserquest enqueue ~/muserquest/projects/MyApp \
   --title "修复登录按钮" \
   --prompt "只修改登录页按钮状态，补充测试" \
   --agent codex \
@@ -452,13 +454,13 @@ muserquest enqueue ~/Projects/MyApp \
 从任务文件入队：
 
 ```bash
-muserquest enqueue ~/Projects/MyApp --task-file examples/task.example.json
+muserquest enqueue ~/muserquest/projects/MyApp --task-file examples/task.example.json
 ```
 
 ### 10.2 执行一个任务
 
 ```bash
-muserquest run-once ~/Projects/MyApp
+muserquest run-once ~/muserquest/projects/MyApp
 ```
 
 Codex Worker 会优先尝试 `codex app-server` 增强模式，把命令执行、文件变更、diff 与多次 token 用量更新实时写入任务日志（`monitor` 的“最近日志”会显示）。增强模式在 turn 开始前失败时会自动回退到正常的 `codex exec` 命令；turn 开始后失败不会重跑，避免重复修改文件或重复消耗额度。项目配置中设 `"codex_app_server": false` 可关闭增强模式。
@@ -490,8 +492,8 @@ muserquest service uninstall
 ### 10.4 查看进度
 
 ```bash
-muserquest monitor ~/Projects/MyApp
-muserquest monitor ~/Projects/MyApp --once
+muserquest monitor ~/muserquest/projects/MyApp
+muserquest monitor ~/muserquest/projects/MyApp --once
 ```
 
 `monitor` 是统一实时面板：显示队列（排队时长）、运行中任务（已运行时长、超时上限、最近一行日志）和最近结果（验收通过与否、改动文件数、diff 摘要）。默认每 2 秒清屏刷新一次（`--interval 秒数` 可调），Ctrl+C 退出；`--once` 只显示一次快照。运行中任务的日志超过 5 分钟无新输出会标记“疑似卡住”（`--stuck-minutes 分钟` 可调），超过任务超时上限标记“已超时”；只提示，不会自动杀掉 Worker。旧 `status` / `status --watch` 已由 `monitor` 取代。
@@ -499,13 +501,13 @@ muserquest monitor ~/Projects/MyApp --once
 结果文件位于：
 
 ```text
-~/Projects/MyApp/.muserquest/results/<task-id>.json
+~/muserquest/projects/MyApp/.muserquest/results/<task-id>.json
 ```
 
 日志位于：
 
 ```text
-~/Projects/MyApp/.muserquest/logs/<task-id>.log
+~/muserquest/projects/MyApp/.muserquest/logs/<task-id>.log
 ```
 
 结果状态含义：
@@ -561,9 +563,9 @@ Worker 完成后不要直接合并。先由 MuserQuest 审查：
 审查通过后一键合并：
 
 ```bash
-muserquest merge ~/Projects/MyApp <task-id>
+muserquest merge ~/muserquest/projects/MyApp <task-id>
 # 合并后同时删除任务 worktree 与分支：
-muserquest merge ~/Projects/MyApp <task-id> --cleanup
+muserquest merge ~/muserquest/projects/MyApp <task-id> --cleanup
 ```
 
 `merge` 只接受 `needs_review` 且验收通过、无范围违规的任务；合并前检查主工作区干净、位于默认分支，并先在临时 worktree 试合并——有冲突会中止并列出冲突文件，不会留下半合并状态。合并使用 `--no-ff`，结果 JSON 记录合并提交哈希；重复合并会被拒绝。
@@ -571,7 +573,7 @@ muserquest merge ~/Projects/MyApp <task-id> --cleanup
 方向错了随时叫停：
 
 ```bash
-muserquest cancel ~/Projects/MyApp <task-id>
+muserquest cancel ~/muserquest/projects/MyApp <task-id>
 ```
 
 排队中的任务直接移出队列；运行中的任务终止 Worker 进程组。结果标记 `cancelled`，worktree 与日志保留供审查，不自动删除。已完成或不存在的任务会明确报错。
@@ -579,7 +581,7 @@ muserquest cancel ~/Projects/MyApp <task-id>
 成本账本：
 
 ```bash
-muserquest cost ~/Projects/MyApp
+muserquest cost ~/muserquest/projects/MyApp
 ```
 
 按任务与模型汇总数量、总耗时和 token 合计。token 从 Worker 输出解析（如 `tokens used: 12,345`），Worker 没报告的记为未知、不估算，汇总会注明记录覆盖率。
@@ -661,7 +663,7 @@ muserquest doctor
 检查：
 
 ```bash
-muserquest monitor ~/Projects/MyApp --once
+muserquest monitor ~/muserquest/projects/MyApp --once
 muserquest service status
 muserquest bridge daemon
 ```
@@ -679,7 +681,7 @@ muserquest bridge daemon
 初始化时可指定基础分支：
 
 ```bash
-muserquest init ~/Projects/MyApp --base-branch master
+muserquest init ~/muserquest/projects/MyApp --base-branch master
 ```
 
 ### 14.6 验收命令在 Windows 失败
@@ -744,10 +746,11 @@ go test ./... -v
 ## 17. 推荐的第一次使用流程
 
 1. 安装 MuserQuest：macOS/Linux 运行 `curl -fsSL https://muser.quest/install.sh | sh -s -- --agent codex --daemon`，Windows 在 PowerShell 运行 `irm https://muser.quest/install.ps1 | iex`
-2. 检查环境：`muserquest doctor`
-3. 创建项目：`muserquest init ~/Projects/MyApp --agent codex`
-4. 对 MuserQuest 说：`/muserquest 我想开发……`
-5. 等 MuserQuest 完成可行性、需求、UI/UX 和计划
-6. MuserQuest 拆任务并派工，Worker 在独立 worktree 执行
-7. MuserQuest 审查每个任务，P1 清零后合并
-8. 在开发日志中记录模型、成本、结果和返工情况
+2. 按安装末尾指引，在 Muse 的 `Settings → File system access → Allowed folders` 授权 `~/muserquest`
+3. 检查环境：`muserquest doctor`
+4. 创建项目：`muserquest init ~/muserquest/projects/MyApp --agent codex`
+5. 对 MuserQuest 说：`/muserquest 我想开发……`
+6. 等 MuserQuest 完成可行性、需求、UI/UX 和计划
+7. MuserQuest 拆任务并派工，Worker 在独立 worktree 执行
+8. MuserQuest 审查每个任务，P1 清零后合并
+9. 在开发日志中记录模型、成本、结果和返工情况

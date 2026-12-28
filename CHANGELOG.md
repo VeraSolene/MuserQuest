@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.2 - 2026-12-28
+- 安装流程创建顶层工作目录 `~/muserquest`（可用 `MUSERQUEST_WORKSPACE` 覆盖）；全新/空目录同时创建 `projects/`，已有目录内容绝不被覆盖。网页安装、手动包安装、Windows PowerShell 安装逻辑保持一致。
+- 安装末尾新增 Muse 授权目录引导步骤：打印工作目录及 `Muse → Settings → File system access → Allowed folders → Add folder` 操作路径；macOS 交互安装可选择打开 Muse 后完成授权，`--yes`/非交互模式只提示，`MUSERQUEST_SKIP_MUSE_AUTH=1` 可跳过。授权本身由 Muse 的文件夹选择器确认，安装脚本不会修改应用设置。
+- 新安装的下一步示例改为 `muserquest init "~/muserquest/projects/MyApp"`；网页安装脚本默认版本同步为 `0.7.2`。
+
 ## 0.7.1 - 2026-12-28
 - OpenCode Worker 原生实时监控：优先使用 `opencode acp`（Agent Client Protocol v1，stdio JSON-RPC），实时写入工具 `pending/in_progress/completed/failed`、命令与文件操作、退出码/输出摘要、助手文本分片、上下文用量与成本、最终 prompt Token（输入/输出/总量）到任务日志与结果。仅在 `session/prompt` 发出前启动/握手/模型配置失败时才回退原有 `opencode run` 模板；prompt 发出后不重跑。取消先发送原生 `session/cancel`，超时再终止进程组；权限请求默认显式拒绝，不无条件放行。项目配置 `opencode_acp: false` 可关闭。已在 OpenCode v2.6.7 实机跑通 Bridge 任务。
 - 架构口径明确：不统一 Codex/OpenCode/Claude 的外部协议，只统一 MuserQuest 内部日志/结果/monitor 展示。Codex 继续使用 `codex app-server`，OpenCode 使用 `opencode acp`。Claude CLI 原生的 `stream-json`（含可选双向 stream-json）接口已调研并记录于 `docs/WORKER_MONITORING.md`，因本机没有 Claude Code CLI 与官方 CLI 登录，暂未实现/实机验证。

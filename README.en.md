@@ -45,6 +45,8 @@ irm https://muser.quest/install.ps1 | iex
 
 Git is the only required external dependency; the installer and `muserquest doctor` point you to the official Git download if it is missing, and print a copy-paste PATH fix if `~/.local/bin` is not on your PATH.
 
+The installer also creates the top-level workspace directory `~/muserquest` (override with `MUSERQUEST_WORKSPACE`). A fresh or empty directory also gets `projects/`; existing directory contents are never overwritten. At the end it shows the **Muse folder-authorization step**: in Muse open `Settings → File system access → Allowed folders → Add folder` and choose `~/muserquest`. Interactive macOS installs can offer to open Muse immediately; `--yes` and non-interactive installs only print the instructions and never change Muse settings. Set `MUSERQUEST_SKIP_MUSE_AUTH=1` to skip the guide. Authorization is confirmed in Muse's own folder picker so project side chats can read local projects and review materials.
+
 Workers are CLI-only: `codex`, `claude`, `gemini`, `opencode`, or a custom CLI from config `agent_commands`. API-only models cannot run shell commands or edit files themselves, so they are not offered as workers; use DeepSeek/GLM/Kimi/Qwen models through OpenCode instead. If you have the Codex/ChatGPT or Claude desktop app installed, MuserQuest auto-detects its bundled CLI binary — no separate CLI install needed (`muserquest doctor` shows the source: CLI or desktop-bundled). Desktop bundle layouts are not public and may change; if detection misses, install the CLI per the guide (same account/subscription). Never paste passwords or tokens into chat, task files, logs, or repositories.
 
 Developers can also build from source (requires Go):
@@ -60,7 +62,7 @@ go build -o muserquest .
 Initialization is purely local (local directory + Git + JSON state); no code-hosting account is needed:
 
 ```bash
-muserquest init ~/Projects/MyApp --agent codex
+muserquest init ~/muserquest/projects/MyApp --agent codex
 ```
 
 Existing non-empty directories are imported without overwriting files and are not automatically committed.
@@ -76,18 +78,18 @@ Tell MuserQuest:
 Manual task dispatch (an advanced/scripting entry point; normal use is telling MuserQuest what you need):
 
 ```bash
-muserquest enqueue ~/Projects/MyApp \
+muserquest enqueue ~/muserquest/projects/MyApp \
   --title "Fix login button state" \
   --prompt "Only change the login button disabled-state logic and add tests" \
   --agent codex --model gpt-6.2-sol --effort medium \
   --accept "npm test"
 
-muserquest run-once ~/Projects/MyApp
-muserquest monitor ~/Projects/MyApp
-muserquest monitor ~/Projects/MyApp --once
-muserquest cancel ~/Projects/MyApp <task-id>
-muserquest merge ~/Projects/MyApp <task-id>
-muserquest cost ~/Projects/MyApp
+muserquest run-once ~/muserquest/projects/MyApp
+muserquest monitor ~/muserquest/projects/MyApp
+muserquest monitor ~/muserquest/projects/MyApp --once
+muserquest cancel ~/muserquest/projects/MyApp <task-id>
+muserquest merge ~/muserquest/projects/MyApp <task-id>
+muserquest cost ~/muserquest/projects/MyApp
 ```
 
 `monitor` is the unified real-time panel: it shows the queue, running tasks (elapsed time, timeout limit, latest log line, with a "possibly stuck" hint when the log goes quiet), and recent results (acceptance and change summary). It refreshes every 2 seconds by default; Ctrl+C exits. `--once` prints a single snapshot. The old `status` / `status --watch` commands are removed; use `monitor --once` for a one-shot view.
@@ -103,6 +105,8 @@ The OpenCode worker uses its own native ACP interface, `opencode acp` (stdio JSO
 Optional completion email: run `muserquest callback setup --to <Muse inbox> --smtp-user <your Gmail>` and provide a Gmail app-specific password through the local `MUSERQUEST_SMTP_PASSWORD` environment variable (or edit `~/.muserquest/config.json`, mode 0600, as instructed). Use `muserquest callback test` to check the mail path and `muserquest callback status` to inspect the config. Once configured, when a task reaches a terminal state Bridge emails the Muse inbox from the verified sender with the task id, status and a one-time token. The token is also persisted in the project-private `.muserquest/callbacks/<task-id>.json`. Muse must verify the sender address, task id and token; ignore the message if any of them does not match. An SMTP failure is only logged and never changes the task result. The SMTP app password is kept local in `~/.muserquest/config.json` (mode 0600); never commit it or paste it into chat.
 
 `cancel` stops a queued or running task (terminates the worker process group, marks the result cancelled, keeps worktree and log). After review, `merge` merges into the default branch (trial merge first; conflicts abort cleanly; `--cleanup` removes the task worktree and branch). `cost` summarizes duration and token usage per task and model (unknown when the worker does not report tokens; never estimated).
+
+The uninstaller never removes the top-level workspace `~/muserquest` or its projects; `--purge` only removes the config directory `~/.muserquest` in addition.
 
 ## Documentation
 

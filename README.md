@@ -37,6 +37,8 @@ irm https://muser.quest/install.ps1 | iex
 
 唯一必需的外部依赖是 Git（worktree 隔离靠它）；未安装时安装脚本和 `muserquest doctor` 会给出官方安装引导。如果终端提示找不到 `muserquest` 命令，安装脚本会打印可直接复制的 PATH 修复命令。
 
+安装脚本会创建顶层工作目录 `~/muserquest`（可用 `MUSERQUEST_WORKSPACE` 覆盖）；全新或空目录会同时创建 `projects/`，已有目录的内容不会被覆盖。安装末尾会显示 **Muse 授权目录步骤**：在 Muse 中打开 `Settings → File system access → Allowed folders → Add folder`，选择 `~/muserquest`。macOS 交互安装可选择立即打开 Muse 完成该步骤；`--yes`/非交互安装只打印指引，不会自动修改 Muse 设置；设置 `MUSERQUEST_SKIP_MUSE_AUTH=1` 可跳过引导。授权用 Muse 自己的文件夹选择器确认，以便项目侧聊读取本机项目和审查材料。
+
 安装时会引导选择执行 Worker，用户只需 Git + 所选 Worker，纯本地 JSON + Git，不需要任何代码托管账号：
 
 | Worker | 类型 | 需要什么 | 适合场景 |
@@ -69,7 +71,7 @@ go build -o muserquest .
 初始化是纯本地的（本地目录 + Git + JSON 状态），不需要任何代码托管账号：
 
 ```bash
-muserquest init ~/Projects/MyApp --agent codex
+muserquest init ~/muserquest/projects/MyApp --agent codex
 ```
 
 目录已存在且非空时，MuserQuest 只导入和补充模板，不覆盖已有文件。
@@ -87,7 +89,7 @@ MuserQuest 会按顺序产出：可行性分析 → 需求分析 → UI/UX 分�
 手动添加任务（高级/脚本入口；正常使用只需对 MuserQuest 说出需求）：
 
 ```bash
-muserquest enqueue ~/Projects/MyApp \
+muserquest enqueue ~/muserquest/projects/MyApp \
   --title "修复登录按钮" \
   --prompt "只修改登录页按钮状态，补充测试" \
   --agent codex --model gpt-6.2-sol --effort medium \
@@ -97,13 +99,13 @@ muserquest enqueue ~/Projects/MyApp \
 执行一个任务或启动 Bridge：
 
 ```bash
-muserquest run-once ~/Projects/MyApp
+muserquest run-once ~/muserquest/projects/MyApp
 muserquest bridge daemon
-muserquest monitor ~/Projects/MyApp
-muserquest monitor ~/Projects/MyApp --once
-muserquest cancel ~/Projects/MyApp <task-id>
-muserquest merge ~/Projects/MyApp <task-id>
-muserquest cost ~/Projects/MyApp
+muserquest monitor ~/muserquest/projects/MyApp
+muserquest monitor ~/muserquest/projects/MyApp --once
+muserquest cancel ~/muserquest/projects/MyApp <task-id>
+muserquest merge ~/muserquest/projects/MyApp <task-id>
+muserquest cost ~/muserquest/projects/MyApp
 ```
 
 `monitor` 是统一实时面板：显示队列、运行中任务（已运行时长、超时上限、最近日志行，日志长时间无输出会标记“疑似卡住”）和最近结果（验收与改动摘要），默认每 2 秒刷新，Ctrl+C 退出；`--once` 只输出一次快照。旧 `status` / `status --watch` 已移除，一次性查看请改用 `monitor --once`。
@@ -149,6 +151,8 @@ Windows PowerShell：
 Remove-Item "$HOME\.local\bin\muserquest.exe"
 # 如需连配置一起删除：Remove-Item -Recurse -Force "$HOME\.muserquest"
 ```
+
+卸载脚本不会删除顶层工作目录 `~/muserquest` 或其中的项目；`--purge` 只额外删除配置目录 `~/.muserquest`。
 
 ## 开源
 

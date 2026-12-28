@@ -1,4 +1,4 @@
-﻿# MuserQuest one-line installer for Windows (PowerShell).
+# MuserQuest one-line installer for Windows (PowerShell).
 #
 #   irm https://muser.quest/install.ps1 | iex
 #
@@ -6,7 +6,9 @@
 # variables; set them before running the one-liner if needed:
 #   $env:MUSERQUEST_AGENT = "codex"        # codex/claude/gemini/opencode
 #   $env:MUSERQUEST_DAEMON = "1"           # install the Bridge service
-#   $env:MUSERQUEST_VERSION = "0.6.0"      # default: pinned below
+#   $env:MUSERQUEST_WORKSPACE = "C:\Users\you\muserquest"
+#   $env:MUSERQUEST_SKIP_MUSE_AUTH = "1"   # skip guided Muse folder step
+#   $env:MUSERQUEST_VERSION = "0.7.2"      # default: pinned below
 #   $env:MUSERQUEST_DOWNLOAD_BASE = "https://muser.quest/releases"
 #   $env:MUSERQUEST_ALLOW_HTTP = "1"       # allow http://127.0.0.1 / localhost
 #                                          # download base (local testing only)
@@ -20,10 +22,20 @@
 $ErrorActionPreference = "Stop"
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
 
-$Version = if ($env:MUSERQUEST_VERSION) { $env:MUSERQUEST_VERSION } else { "0.6.0" }
+$Version = if ($env:MUSERQUEST_VERSION) { $env:MUSERQUEST_VERSION } else { "0.7.2" }
 $Base = if ($env:MUSERQUEST_DOWNLOAD_BASE) { $env:MUSERQUEST_DOWNLOAD_BASE } else { "https://muser.quest/releases" }
 $Agent = if ($env:MUSERQUEST_AGENT) { $env:MUSERQUEST_AGENT } else { "" }
 $Daemon = if ($env:MUSERQUEST_DAEMON) { $env:MUSERQUEST_DAEMON } else { "0" }
+$WorkspaceDir = if ($env:MUSERQUEST_WORKSPACE) { $env:MUSERQUEST_WORKSPACE } else { Join-Path $HOME "muserquest" }
+
+function Show-MuseAuthorization {
+  param([string]$Path)
+  Write-Host "Muse 授权目录（让项目侧聊读取本地审查材料）："
+  Write-Host "  目录：$Path"
+  Write-Host "  1. 打开 Muse → Settings → File system access → Allowed folders"
+  Write-Host "  2. 点击 Add folder，选择上面的目录"
+  Write-Host "  3. 确认列表中出现该目录；只授权这个 MuserQuest 目录，不要授权整个主目录"
+}
 
 if ($Agent -and $Agent -notin @("codex", "claude", "gemini", "opencode")) {
   throw "Worker 只能是 codex/claude/gemini/opencode，收到：$Agent。请设置 `$env:MUSERQUEST_AGENT 后重试。"
@@ -114,6 +126,24 @@ try {
     }
     Write-Host "已迁移旧版配置到 $MuserQuestHome（旧目录保留未删）。"
   }
+
+  # Top-level workspace for projects and Muse-readable review materials.
+  # Never overwrite an existing directory's contents.
+  $WorkspaceExisted = Test-Path -LiteralPath $WorkspaceDir
+  if ($WorkspaceExisted -and -not (Test-Path -LiteralPath $WorkspaceDir -PathType Container)) {
+    throw "MuserQuest 工作目录不是目录：$WorkspaceDir"
+  }
+  if (-not $WorkspaceExisted) {
+    New-Item -ItemType Directory -Force -Path $WorkspaceDir, (Join-Path $WorkspaceDir "projects") | Out-Null
+    Write-Host "已创建 MuserQuest 顶层工作目录：$WorkspaceDir"
+    Write-Host "项目目录：$(Join-Path $WorkspaceDir 'projects')（每个开发项目使用独立子目录）"
+  } else {
+    $WorkspaceHasContent = [bool](Get-ChildItem -LiteralPath $WorkspaceDir -Force | Select-Object -First 1)
+    if (-not $WorkspaceHasContent) {
+      New-Item -ItemType Directory -Force -Path (Join-Path $WorkspaceDir "projects") | Out-Null
+    }
+    Write-Host "使用已有 MuserQuest 顶层工作目录：${WorkspaceDir}（保留现有内容）"
+  }
   # Remove legacy Python-era files when upgrading from <=0.2.2.
   # User configuration and projects are never touched.
   foreach ($legacy in @("bin", "tests")) {
@@ -163,11 +193,19 @@ try {
     if ($LASTEXITCODE -ne 0) { Write-Host "提示：后台服务安装未完成，可手动运行：muserquest bridge daemon" }
   }
 
+  if ($env:MUSERQUEST_SKIP_MUSE_AUTH -eq "1") {
+    Write-Host "已跳过 Muse 授权目录步骤（MUSERQUEST_SKIP_MUSE_AUTH=1）；稍后可手动授权：$WorkspaceDir"
+  } else {
+    Show-MuseAuthorization $WorkspaceDir
+    Write-Host "  授权完成后，项目侧聊即可读取本地审查材料。"
+  }
+
   Write-Host ""
   Write-Host "下一步："
   Write-Host "1) muserquest doctor"
   $AgentForInit = if ($Agent) { $Agent } else { "codex" }
-  Write-Host "2) muserquest init `$HOME\Projects\MyApp --agent $AgentForInit"
+  $InitExample = Join-Path $WorkspaceDir "projects\MyApp"
+  Write-Host "2) muserquest init `"$InitExample`" --agent $AgentForInit"
   Write-Host "3) 对 MuserQuest 说：/muserquest + 你的需求"
 } finally {
   Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue
