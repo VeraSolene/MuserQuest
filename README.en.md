@@ -83,13 +83,22 @@ muserquest enqueue ~/Projects/MyApp \
   --accept "npm test"
 
 muserquest run-once ~/Projects/MyApp
-muserquest status ~/Projects/MyApp
-muserquest status ~/Projects/MyApp --watch
+muserquest monitor ~/Projects/MyApp
+muserquest monitor ~/Projects/MyApp --once
+muserquest cancel ~/Projects/MyApp <task-id>
+muserquest merge ~/Projects/MyApp <task-id>
+muserquest cost ~/Projects/MyApp
 ```
 
-`status` shows the queue, running tasks (elapsed time, timeout limit, latest log line, with a "possibly stuck" hint when the log goes quiet), and recent results (acceptance and change summary). Add `--watch` to refresh every 2 seconds; Ctrl+C exits.
+`monitor` is the unified live panel: queue, running tasks (elapsed time, timeout limit, latest log line, with a "possibly stuck" hint when the log goes quiet), and recent results (acceptance and change summary), refreshing every 2 seconds; Ctrl+C exits. `--once` prints a single snapshot (replaces the old `status`).
+
+Codex workers prefer the app-server enhanced mode (incremental token/diff events streamed to the log) and automatically fall back to plain exec on startup/protocol failure; set `codex_app_server: false` in the project config to disable.
+
+Optional email wake-up: after `muserquest callback setup`, the bridge emails your Muse mailbox from your verified sender address when a task finishes, carrying a one-time token so MuserQuest reviews immediately. Unconfigured means skipped; send failures only log and never change results. The SMTP app password stays in local `~/.muserquest/config.json` (mode 0600) — never paste it into chat.
 
 Each task runs on a `muserquest/<task-id>-<name>` branch in an isolated worktree. Results are written to `.muserquest/results/` for review before merge.
+
+`cancel` stops a queued or running task (terminates the worker process group, marks the result cancelled, keeps worktree and log). After review, `merge` merges into the default branch (trial merge first; conflicts abort cleanly; `--cleanup` removes the task worktree and branch). `cost` summarizes duration and token usage per task and model (unknown when the worker does not report tokens; never estimated).
 
 ## Documentation
 

@@ -45,7 +45,7 @@ if [ -d "$HOME/.musecode" ] && [ ! -e "$MUSERQUEST_HOME/config.json" ]; then
   mkdir -p "$MUSERQUEST_HOME"
   [ -f "$HOME/.musecode/config.json" ] && cp "$HOME/.musecode/config.json" "$MUSERQUEST_HOME/config.json"
   [ -f "$HOME/.musecode/projects.json" ] && cp "$HOME/.musecode/projects.json" "$MUSERQUEST_HOME/projects.json"
-  echo "已迁移旧版配置到 $MUSERQUEST_HOME（旧目录保留未删）。"
+  echo "已迁移旧版配置到 ${MUSERQUEST_HOME}（旧目录保留未删）。"
 fi
 mkdir -p "$APP_DIR" "$BIN_DIR"
 # Remove legacy Python-era files when upgrading from <=0.2.2.

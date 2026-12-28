@@ -195,7 +195,7 @@ muserquest doctor
 
 ```text
 MuserQuest 环境检查（https://muser.quest）
-操作系统：macOS arm64 / MuserQuest 0.5.0
+操作系统：macOS arm64 / MuserQuest 0.6.0
 默认执行 Worker：codex
 ✓ Git：git version ...
 可用 Worker（muserquest setup --agent <名称> 选择）：
@@ -483,14 +483,30 @@ muserquest service uninstall
 - Linux：systemd user，`~/.config/systemd/user/muserquest-bridge.service`
 - Windows：Task Scheduler，任务名 `MuserQuestBridge`
 
-### 10.4 查看状态
+### 10.4 实时面板 monitor
 
 ```bash
-muserquest status ~/Projects/MyApp
-muserquest status ~/Projects/MyApp --watch
+muserquest monitor ~/Projects/MyApp
+muserquest monitor ~/Projects/MyApp --once
 ```
 
-普通 `status` 显示队列（排队时长）、运行中任务（已运行时长、超时上限、最近一行日志）和最近结果（验收通过与否、改动文件数、diff 摘要）。`--watch` 每 2 秒清屏刷新一次（`--interval 秒数` 可调），Ctrl+C 退出。运行中任务的日志超过 5 分钟无新输出会标记“疑似卡住”（`--stuck-minutes 分钟` 可调），超过任务超时上限标记“已超时”；只提示，不会自动杀掉 Worker。
+`monitor` 是统一实时面板（v0.7 起替代旧 `status`/`status --watch`）：显示队列（排队时长）、运行中任务（已运行时长、超时上限、最近一行日志）和最近结果（验收通过与否、改动文件数、diff 摘要），每 2 秒清屏刷新一次（`--interval 秒数` 可调），Ctrl+C 退出；`--once` 只显示一次快照。运行中任务的日志超过 5 分钟无新输出会标记“疑似卡住”（`--stuck-minutes 分钟` 可调），超过任务超时上限标记“已超时”；只提示，不会自动杀掉 Worker。monitor 只读，不写项目文件。
+
+Codex Worker 默认优先 app-server 增强模式：增量 token 用量与 diff 事件实时写入任务日志，结果 token 以增强模式数据为准。app-server 启动或协议失败（turn 开始前）会自动回退普通 `codex exec` 并在日志注明，不会因增强模式失败导致任务失败。项目 `.muserquest/config.json` 设 `"codex_app_server": false` 可关闭增强模式。
+
+### 10.5 任务完成邮件唤醒 callback（可选）
+
+配置后，任务进入终态（needs_review/failed/cancelled 等）时 Bridge 立即发邮件到 Muse 邮箱，MuserQuest 被唤醒审查，不用轮询等待：
+
+```bash
+muserquest callback setup   # 交互配置：Muse 邮箱、发件邮箱、SMTP 服务器/端口
+muserquest callback test    # 发测试邮件验证通道
+muserquest callback status  # 查看配置（密码只显示已填/未填）
+```
+
+前置条件：已开通 Muse 邮箱，且发件地址已在 Muse 设置中验证。发件走你自己的 SMTP（如 Gmail 应用专用密码，`smtp.gmail.com:587` STARTTLS）。密码不经聊天：setup 后打开 `~/.muserquest/config.json`，把 `callback.smtp_password` 填成应用专用密码（文件权限自动设为 0600），或 setup 前设置环境变量 `MUSERQUEST_SMTP_PASSWORD`。
+
+每封完成邮件主题为 `[MuserQuest] <task-id> <status>`，正文含一次性令牌（派工时生成、只存任务记录）、项目路径、结果摘要与审查指令；令牌对不上应忽略该邮件。未配置 callback 时完全跳过；发送失败只记任务日志，不影响任务结果。
 
 结果文件位于：
 
@@ -511,6 +527,8 @@ muserquest status ~/Projects/MyApp --watch
 | `needs_review` | Worker 完成且验收通过，等待 MuserQuest 审查 |
 | `acceptance_failed` | Worker 完成但验收命令失败 |
 | `failed` | Agent、worktree、超时或其他错误 |
+| `cancelled` | 被 `cancel` 叫停，worktree 与日志保留 |
+| `merged` | 已通过 `merge` 合并到默认分支 |
 
 ---
 
@@ -525,17 +543,31 @@ Worker 完成后不要直接合并。先由 MuserQuest 审查：
 5. 区分编译、自动化测试、真机验证、线上验证
 6. 审查通过后再合并到 `main`
 
-示例合并流程：
+审查通过后一键合并：
 
 ```bash
-cd ~/Projects/MyApp
-git status
-git diff main...muserquest/<task-id>-<name>
-git checkout main
-git merge --no-ff muserquest/<task-id>-<name>
+muserquest merge ~/Projects/MyApp <task-id>
+# 合并后同时删除任务 worktree 与分支：
+muserquest merge ~/Projects/MyApp <task-id> --cleanup
 ```
 
-合并后清理 worktree 前，先确认结果已审查、分支已合并、日志已保存。
+`merge` 只接受 `needs_review` 且验收通过、无范围违规的任务；合并前检查主工作区干净、位于默认分支，并先在临时 worktree 试合并——有冲突会中止并列出冲突文件，不会留下半合并状态。合并使用 `--no-ff`，结果 JSON 记录合并提交哈希；重复合并会被拒绝。
+
+方向错了随时叫停：
+
+```bash
+muserquest cancel ~/Projects/MyApp <task-id>
+```
+
+排队中的任务直接移出队列；运行中的任务终止 Worker 进程组。结果标记 `cancelled`，worktree 与日志保留供审查，不自动删除。已完成或不存在的任务会明确报错。
+
+成本账本：
+
+```bash
+muserquest cost ~/Projects/MyApp
+```
+
+按任务与模型汇总数量、总耗时和 token 合计。token 从 Worker 输出解析（如 `tokens used: 12,345`），Worker 没报告的记为未知、不估算，汇总会注明记录覆盖率。
 
 ---
 
@@ -614,7 +646,7 @@ muserquest doctor
 检查：
 
 ```bash
-muserquest status ~/Projects/MyApp
+muserquest monitor ~/Projects/MyApp --once
 muserquest service status
 muserquest bridge daemon
 ```

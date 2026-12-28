@@ -99,13 +99,22 @@ muserquest enqueue ~/Projects/MyApp \
 ```bash
 muserquest run-once ~/Projects/MyApp
 muserquest bridge daemon
-muserquest status ~/Projects/MyApp
-muserquest status ~/Projects/MyApp --watch
+muserquest monitor ~/Projects/MyApp
+muserquest monitor ~/Projects/MyApp --once
+muserquest cancel ~/Projects/MyApp <task-id>
+muserquest merge ~/Projects/MyApp <task-id>
+muserquest cost ~/Projects/MyApp
 ```
 
-`status` 显示队列、运行中任务（已运行时长、超时上限、最近日志行，日志长时间无输出会标记“疑似卡住”）和最近结果（验收与改动摘要）；加 `--watch` 每 2 秒实时刷新，Ctrl+C 退出。
+`monitor` 是统一实时面板：队列、运行中任务（已运行时长、超时上限、最近日志行，日志长时间无输出会标记“疑似卡住”）和最近结果（验收与改动摘要），每 2 秒刷新，Ctrl+C 退出；`--once` 只显示一次快照（替代旧 `status`）。
 
 每个任务在 `muserquest/<task-id>-<name>` 分支和独立 worktree 中执行，结果写入 `.muserquest/results/`，等待 MuserQuest 审查后再合并。
+
+`cancel` 叫停排队中或运行中的任务（终止 Worker 进程组，结果标记 cancelled，worktree 与日志保留）；审查通过后 `merge` 一键合并到默认分支（先试合并查冲突，冲突中止不留半合并状态，`--cleanup` 同时清理 worktree 与分支）；`cost` 按任务与模型汇总耗时和 token 用量（Worker 未报告 token 时记未知，不估算）。
+
+Codex Worker 优先使用 app-server 增强模式（增量 token 与 diff 事件实时写入日志），启动或协议失败自动回退普通 exec，不会因增强模式失败导致任务失败；项目配置 `codex_app_server: false` 可关闭。
+
+任务完成邮件唤醒（可选）：`muserquest callback setup` 配置后，任务进入终态时 Bridge 会从你已验证的发件地址发邮件到 Muse 邮箱，带一次性令牌，MuserQuest 收到即审查；未配置则完全跳过，发送失败只记日志不影响结果。SMTP 应用专用密码只存本机 `~/.muserquest/config.json`（权限 0600），不要发到聊天里。
 
 ## 安全默认值
 

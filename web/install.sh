@@ -20,7 +20,7 @@
 #               $BASE/v<version>/SHA256SUMS-binaries-<version>.txt
 set -eu
 
-VERSION="${MUSERQUEST_VERSION:-0.5.0}"
+VERSION="${MUSERQUEST_VERSION:-0.7.0}"
 BASE="${MUSERQUEST_DOWNLOAD_BASE:-https://muser.quest/releases}"
 AGENT="${MUSERQUEST_AGENT:-}"
 DAEMON="${MUSERQUEST_DAEMON:-0}"
@@ -76,15 +76,15 @@ ARCH_RAW="$(uname -m)"
 case "$OS_RAW" in
   Darwin) OS="darwin" ;;
   Linux) OS="linux" ;;
-  *) die "不支持的操作系统：$OS_RAW。MuserQuest 支持 macOS、Linux 和 Windows（Windows 请用 PowerShell 一键脚本）。" ;;
+  *) die "不支持的操作系统：${OS_RAW}。MuserQuest 支持 macOS、Linux 和 Windows（Windows 请用 PowerShell 一键脚本）。" ;;
 esac
 case "$ARCH_RAW" in
   arm64|aarch64) ARCH="arm64" ;;
   x86_64|amd64) ARCH="amd64" ;;
-  *) die "不支持的 CPU 架构：$ARCH_RAW（支持 arm64 和 x86_64）。" ;;
+  *) die "不支持的 CPU 架构：${ARCH_RAW}（支持 arm64 和 x86_64）。" ;;
 esac
 if [ "$OS" = "darwin" ] && [ "$ARCH" != "arm64" ] && [ "$ARCH" != "amd64" ]; then
-  die "不支持的 macOS 架构：$ARCH_RAW。"
+  die "不支持的 macOS 架构：${ARCH_RAW}。"
 fi
 
 ASSET="muserquest-$VERSION-$OS-$ARCH"
@@ -104,7 +104,7 @@ fi
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/muserquest-install.XXXXXX")"
 trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 
-echo "正在下载 MuserQuest $VERSION（$OS/$ARCH）…"
+echo "正在下载 MuserQuest ${VERSION}（$OS/${ARCH}）…"
 download "$SUMS_URL" "$TMP_DIR/$SUMS" || \
   die "下载校验和文件失败：$SUMS_URL
 请检查网络连接后重试；若持续失败，请到 https://muser.quest 查看最新安装方式。"
@@ -145,7 +145,7 @@ mkdir -p "$BIN_DIR" "$MUSERQUEST_HOME"
 if [ -d "$HOME/.musecode" ] && [ ! -e "$MUSERQUEST_HOME/config.json" ]; then
   [ -f "$HOME/.musecode/config.json" ] && cp "$HOME/.musecode/config.json" "$MUSERQUEST_HOME/config.json"
   [ -f "$HOME/.musecode/projects.json" ] && cp "$HOME/.musecode/projects.json" "$MUSERQUEST_HOME/projects.json"
-  echo "已迁移旧版配置到 $MUSERQUEST_HOME（旧目录保留未删）。"
+  echo "已迁移旧版配置到 ${MUSERQUEST_HOME}（旧目录保留未删）。"
 fi
 # Remove legacy Python-era files when upgrading from <=0.2.2.
 # User configuration and projects are never touched.

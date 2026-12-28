@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.0 - 2026-12-28
+- `muserquest monitor <project>` 统一实时面板进主仓库：队列/运行中（耗时、超时上限、最近日志行、卡住检测）/最近结果，每 2 秒刷新，Ctrl+C 退出；`--once` 单次快照。旧 `status` 命令（含 `--watch`）移除，由 monitor 完全替代。
+- Bridge 邮件即时唤醒：`muserquest callback setup/test/status` 配置后，任务进入终态即从已验证发件地址经 SMTP（STARTTLS）发邮件到 Muse 邮箱，主题 `[MuserQuest] <task-id> <status>`，正文带派工时生成的一次性令牌、项目路径与结果摘要。SMTP 应用专用密码只存本机 config.json（0600），不进日志/结果/邮件；未配置完全跳过，发送失败只记日志不影响结果。
+- Codex Worker 优先 app-server 增强模式（`codex app-server --listen stdio://` JSON-RPC）：增量 token 与 diff 事件实时写入日志；启动/协议失败（turn 开始前）自动回退普通 exec 并在日志注明，增强模式失败不导致任务失败。项目配置 `codex_app_server: false` 可关闭。
+- 项目硬隔离核查：队列/running/结果/日志/worktree 全部在项目 `.muserquest/` 内，同名任务 id 跨项目不串扰；修复模板查找读取当前目录 `templates/` 的串扰点（只用安装目录与内嵌模板）。
+- 命令审查结论见 `docs/COMMAND_AUDIT.md`：本阶段仅移除 status，其余命令保留（bridge daemon 被三平台服务引用，必需保留）。
+
+## 0.6.0 - 2026-12-28
+- `muserquest cancel <project> <task-id>` 安全叫停：排队中任务原子移出队列标记 cancelled；运行中任务终止 Worker 进程组（PID 记录在 running 文件，Unix 进程组信号、Windows taskkill /T，Windows 未实机验证），结果标记 cancelled，worktree 与日志保留供审查；已完成/不存在任务明确报错。
+- `muserquest merge <project> <task-id> [--cleanup]` 审查通过后一键合并：仅 needs_review 且验收通过、无范围违规可合并；合并前检查主工作区干净、位于默认分支，并在临时 worktree 试合并，冲突则中止并报告冲突文件、不留半合并状态；`--no-ff` 合并提交含任务 id/标题，结果记录合并提交哈希；`--cleanup` 删除任务 worktree 与分支。
+- 成本账本：结果记录模型、effort、开始/结束时间、耗时，并从 Worker 输出解析 token 用量（解析不到记未知，不估算）；`muserquest cost <project>` 按任务与模型汇总数量、总耗时与 token 合计，并注明 token 记录覆盖率。
+
 ## 0.5.0 - 2026-12-28
 - `muserquest status <project> --watch` 实时状态：每 2 秒清屏刷新（`--interval` 可调），显示队列排队时长、运行中任务已运行时长/超时上限/最近一行日志、最近结果的验收与改动摘要；Ctrl+C 退出。
 - 卡住检测：运行中任务日志超过 5 分钟无新输出标记“疑似卡住”（`--stuck-minutes` 可调），超过任务 timeout 标记“已超时”；只提示，不自动杀进程。

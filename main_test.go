@@ -548,7 +548,7 @@ func TestLastLogLine(t *testing.T) {
 	}
 }
 
-func TestRenderStatusWatchView(t *testing.T) {
+func TestRenderMonitorView(t *testing.T) {
 	project := t.TempDir()
 	dirs := ensureProjectDirs(project)
 	nowT := time.Now()
@@ -576,14 +576,14 @@ func TestRenderStatusWatchView(t *testing.T) {
 		"changed_files": []any{"a.go", "b.go"},
 		"diff_stat":     " a.go | 2 +-\n b.go | 1 +",
 	})
-	out := renderStatus(project, 5*time.Minute, 5, nowT)
+	out := renderMonitor(project, 5*time.Minute, 5, nowT)
 	for _, want := range []string{
 		"queue: 1", "已排队 3分", "running: 1", "已运行 10分",
 		"超时上限 1时00分", "疑似卡住", "最近日志：compiling package foo",
 		"results: 1", "needs_review", "验收：通过", "改动 2 个文件",
 	} {
 		if !strings.Contains(out, want) {
-			t.Fatalf("renderStatus missing %q in:\n%s", want, out)
+			t.Fatalf("renderMonitor missing %q in:\n%s", want, out)
 		}
 	}
 }
@@ -598,5 +598,255 @@ func TestResultSummaries(t *testing.T) {
 	}
 	if got := diffStatSummary(jsonMap{"diff_stat": " a.go | 1 +"}); got != "a.go | 1 +" {
 		t.Fatalf("diff stat: %q", got)
+	}
+}
+
+// --- v0.6 cancel / merge / cost ---
+
+// initFakeProject creates a project whose "fake" worker runs script via sh.
+func initFakeProject(t *testing.T, env []string, script string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake worker uses sh; Windows cancel/merge paths are CI-compiled only")
+	}
+	project := filepath.Join(t.TempDir(), "MyApp")
+	if out, code := runCLI(t, env, "init", project, "--agent", "codex"); code != 0 {
+		t.Fatalf("init code=%d out=%s", code, out)
+	}
+	cfgPath := filepath.Join(project, ".muserquest", "config.json")
+	cfg, _ := readJSON(cfgPath, jsonMap{}).(jsonMap)
+	cfg["agent_commands"] = jsonMap{"fake": []any{"sh", "-c", script}}
+	if err := writeJSON(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	return project
+}
+
+func enqueueFake(t *testing.T, env []string, project, title string, extra ...string) string {
+	t.Helper()
+	args := append([]string{"enqueue", project, "--title", title,
+		"--prompt", "do it", "--agent", "fake", "--model", "fake-1"}, extra...)
+	out, code := runCLI(t, env, args...)
+	if code != 0 {
+		t.Fatalf("enqueue code=%d out=%s", code, out)
+	}
+	queued := listTaskFiles(filepath.Join(project, ".muserquest", "queue"))
+	if len(queued) == 0 {
+		t.Fatalf("no queued task after enqueue: %s", out)
+	}
+	// Newest task id sorts last by timestamp prefix.
+	return strings.TrimSuffix(filepath.Base(queued[len(queued)-1]), ".json")
+}
+
+func TestCancelQueuedAndCompletedAndMissing(t *testing.T) {
+	env := testEnv(t)
+	project := initFakeProject(t, env, "echo hi")
+	id := enqueueFake(t, env, project, "queued task")
+	out, code := runCLI(t, env, "cancel", project, id)
+	if code != 0 || !strings.Contains(out, "已取消") {
+		t.Fatalf("cancel queued code=%d out=%s", code, out)
+	}
+	data, ok := loadResultMap(project, id)
+	if !ok || getString(data, "status", "") != "cancelled" {
+		t.Fatalf("result after cancel: %v", data)
+	}
+	if fileExists(filepath.Join(project, ".muserquest", "queue", id+".json")) {
+		t.Fatal("cancelled task still in queue")
+	}
+	// Already cancelled: idempotent success. Missing: error. Bad id: error.
+	if out, code := runCLI(t, env, "cancel", project, id); code != 0 {
+		t.Fatalf("cancel again code=%d out=%s", code, out)
+	}
+	if out, code := runCLI(t, env, "cancel", project, "no-such-task"); code == 0 {
+		t.Fatalf("cancel missing must fail: %s", out)
+	}
+	if out, code := runCLI(t, env, "cancel", project, "../../evil"); code == 0 {
+		t.Fatalf("cancel bad id must fail: %s", out)
+	}
+	// Completed task cannot be cancelled.
+	id2 := enqueueFake(t, env, project, "done task")
+	if out, code := runCLI(t, env, "run-once", project); code != 0 {
+		t.Fatalf("run-once code=%d out=%s", code, out)
+	}
+	if out, code := runCLI(t, env, "cancel", project, id2); code == 0 ||
+		!strings.Contains(out, "已完成") {
+		t.Fatalf("cancel completed code=%d out=%s", code, out)
+	}
+}
+
+func TestCancelRunningFakeAgent(t *testing.T) {
+	env := testEnv(t)
+	project := initFakeProject(t, env, "echo started; sleep 30")
+	id := enqueueFake(t, env, project, "long task")
+	cmd := exec.Command(testBinary, "run-once", project)
+	cmd.Env = env
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// Wait until the worker PID is recorded in the running file.
+	runningPath := filepath.Join(project, ".muserquest", "running", id+".json")
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if task, ok := readJSON(runningPath, nil).(jsonMap); ok {
+			if pid, ok := toInt(task["worker_pid"]); ok && pid > 1 {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			t.Fatal("worker pid never recorded")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	start := time.Now()
+	out, code := runCLI(t, env, "cancel", project, id)
+	if code != 0 || !strings.Contains(out, "已取消") {
+		t.Fatalf("cancel running code=%d out=%s", code, out)
+	}
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
+		t.Fatalf("cancel took too long: %v", elapsed)
+	}
+	_ = cmd.Wait() // run-once exits after writing the cancelled result
+	data, ok := loadResultMap(project, id)
+	if !ok || getString(data, "status", "") != "cancelled" {
+		t.Fatalf("result after running cancel: %v", data)
+	}
+	if !fileExists(filepath.Join(project, ".muserquest", "worktrees", id)) {
+		t.Fatal("worktree must be kept after cancel")
+	}
+	if !fileExists(filepath.Join(project, ".muserquest", "logs", id+".log")) {
+		t.Fatal("log must be kept after cancel")
+	}
+}
+
+func TestMergeSuccessAndRepeatRefused(t *testing.T) {
+	env := testEnv(t)
+	project := initFakeProject(t, env, "echo hello > HELLO.md; echo 'total tokens: 500'")
+	id := enqueueFake(t, env, project, "add hello", "--accept", "test -f HELLO.md")
+	if out, code := runCLI(t, env, "run-once", project); code != 0 {
+		t.Fatalf("run-once code=%d out=%s", code, out)
+	}
+	out, code := runCLI(t, env, "merge", project, id)
+	if code != 0 || !strings.Contains(out, "已合并") {
+		t.Fatalf("merge code=%d out=%s", code, out)
+	}
+	content, err := os.ReadFile(filepath.Join(project, "HELLO.md"))
+	if err != nil || !strings.Contains(string(content), "hello") {
+		t.Fatalf("merged file missing: %v %q", err, content)
+	}
+	data, _ := loadResultMap(project, id)
+	if getString(data, "status", "") != "merged" || getString(data, "merged_commit", "") == "" {
+		t.Fatalf("result after merge: %v", data)
+	}
+	if n, ok := toInt(data["token_total"]); !ok || n != 500 {
+		t.Fatalf("token_total not recorded: %v", data["token_total"])
+	}
+	if out, code := runCLI(t, env, "merge", project, id); code == 0 ||
+		!strings.Contains(out, "已合并") {
+		t.Fatalf("repeat merge code=%d out=%s", code, out)
+	}
+}
+
+func TestMergeConflictAbortsCleanly(t *testing.T) {
+	env := testEnv(t)
+	project := initFakeProject(t, env, "echo one > F.txt")
+	// Commit a base file both tasks will fight over.
+	if err := os.WriteFile(filepath.Join(project, "F.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "F.txt"}, {"commit", "-m", "base"}} {
+		c := exec.Command("git", args...)
+		c.Dir = project
+		c.Env = env
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	id1 := enqueueFake(t, env, project, "one")
+	if out, code := runCLI(t, env, "run-once", project); code != 0 {
+		t.Fatalf("run-once 1 code=%d out=%s", code, out)
+	}
+	// Second worker writes different content to the same file.
+	cfgPath := filepath.Join(project, ".muserquest", "config.json")
+	cfg, _ := readJSON(cfgPath, jsonMap{}).(jsonMap)
+	cfg["agent_commands"] = jsonMap{"fake": []any{"sh", "-c", "echo two > F.txt"}}
+	if err := writeJSON(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	id2 := enqueueFake(t, env, project, "two")
+	if out, code := runCLI(t, env, "run-once", project); code != 0 {
+		t.Fatalf("run-once 2 code=%d out=%s", code, out)
+	}
+	if out, code := runCLI(t, env, "merge", project, id1); code != 0 {
+		t.Fatalf("merge 1 code=%d out=%s", code, out)
+	}
+	out, code := runCLI(t, env, "merge", project, id2)
+	if code == 0 || !strings.Contains(out, "冲突") || !strings.Contains(out, "F.txt") {
+		t.Fatalf("merge conflict code=%d out=%s", code, out)
+	}
+	content, _ := os.ReadFile(filepath.Join(project, "F.txt"))
+	if strings.TrimSpace(string(content)) != "one" {
+		t.Fatalf("main workspace changed by aborted merge: %q", content)
+	}
+	if fileExists(filepath.Join(project, ".git", "MERGE_HEAD")) {
+		t.Fatal("half-merged state left behind")
+	}
+	data, _ := loadResultMap(project, id2)
+	if getString(data, "status", "") != "needs_review" {
+		t.Fatalf("conflicting task status changed: %v", data)
+	}
+}
+
+func TestMergeAcceptanceFailedRefused(t *testing.T) {
+	env := testEnv(t)
+	project := initFakeProject(t, env, "echo hi")
+	id := enqueueFake(t, env, project, "failing", "--accept", "false")
+	if out, code := runCLI(t, env, "run-once", project); code == 0 {
+		t.Fatalf("run-once should fail acceptance: %s", out)
+	}
+	out, code := runCLI(t, env, "merge", project, id)
+	if code == 0 || !strings.Contains(out, "不能合并") && !strings.Contains(out, "验收") {
+		t.Fatalf("merge acceptance_failed code=%d out=%s", code, out)
+	}
+}
+
+func TestParseTokenUsage(t *testing.T) {
+	_, _, total := parseTokenUsage("done\ntokens used: 12,345\n")
+	if total == nil || *total != 12345 {
+		t.Fatalf("tokens used parse: %v", total)
+	}
+	in, out, total := parseTokenUsage(`{"input_tokens": 100, "output_tokens": 50}`)
+	if in == nil || *in != 100 || out == nil || *out != 50 || total == nil || *total != 150 {
+		t.Fatalf("json usage parse: %v %v %v", in, out, total)
+	}
+	in, out, total = parseTokenUsage("no usage here")
+	if in != nil || out != nil || total != nil {
+		t.Fatalf("unknown must stay nil: %v %v %v", in, out, total)
+	}
+}
+
+func TestRenderCost(t *testing.T) {
+	project := t.TempDir()
+	dirs := ensureProjectDirs(project)
+	results := []jsonMap{
+		{"id": "t1", "title": "a", "agent": "codex", "model": "m1", "effort": "low",
+			"status": "merged", "duration_seconds": float64(60), "token_total": float64(1000)},
+		{"id": "t2", "title": "b", "agent": "codex", "model": "m1", "effort": "high",
+			"status": "needs_review", "duration_seconds": float64(120)},
+		{"id": "t3", "title": "c", "agent": "claude", "model": "m2", "effort": "medium",
+			"status": "cancelled", "started_at": "2026-12-28T00:00:00Z",
+			"finished_at": "2026-12-28T00:01:00Z", "token_total": float64(500)},
+	}
+	for _, r := range results {
+		if err := writeJSON(filepath.Join(dirs.results, r["id"].(string)+".json"), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := renderCost(project)
+	for _, want := range []string{"成本账本", "m1：2 个任务", "token 合计 1500",
+		"2/3 个任务", "token 未知", "总计：3 个任务"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("renderCost missing %q in:\n%s", want, out)
+		}
 	}
 }
