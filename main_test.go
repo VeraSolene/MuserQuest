@@ -382,8 +382,12 @@ func TestDesktopCandidatePaths(t *testing.T) {
 	if len(cands) == 0 || cands[0].glob == "" {
 		t.Fatalf("claude darwin candidates: %+v", cands)
 	}
-	if hit := globLatestExecutable(cands[0].glob); !strings.Contains(hit, "1.10.0") {
-		t.Fatalf("glob must pick newest executable version, got %s", hit)
+	if runtime.GOOS != "windows" {
+		// The darwin layout has no .exe extension; executable-bit checks
+		// only apply on Unix hosts.
+		if hit := globLatestExecutable(cands[0].glob); !strings.Contains(hit, "1.10.0") {
+			t.Fatalf("glob must pick newest executable version, got %s", hit)
+		}
 	}
 	// Codex Windows: WindowsApps versioned package dir.
 	pf := filepath.Join(t.TempDir(), "Program Files")
@@ -419,6 +423,9 @@ func TestDesktopCandidatePaths(t *testing.T) {
 }
 
 func TestFindInBundleLimitedDepth(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bundle search is a macOS .app concept; fake binaries have no .exe extension")
+	}
 	root := filepath.Join(t.TempDir(), "ChatGPT.app")
 	writeFakeExe(t, filepath.Join(root, "Contents", "Resources", "codex"), "codex desktop")
 	writeFakeExe(t, filepath.Join(root, "Contents", "Frameworks", "Deep", "codex"), "codex deep")
