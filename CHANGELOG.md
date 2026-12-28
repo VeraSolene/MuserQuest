@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1 - 2026-12-28
+- OpenCode Worker 原生实时监控：优先使用 `opencode acp`（Agent Client Protocol v1，stdio JSON-RPC），实时写入工具 `pending/in_progress/completed/failed`、命令与文件操作、退出码/输出摘要、助手文本分片、上下文用量与成本、最终 prompt Token（输入/输出/总量）到任务日志与结果。仅在 `session/prompt` 发出前启动/握手/模型配置失败时才回退原有 `opencode run` 模板；prompt 发出后不重跑。取消先发送原生 `session/cancel`，超时再终止进程组；权限请求默认显式拒绝，不无条件放行。项目配置 `opencode_acp: false` 可关闭。已在 OpenCode v2.6.7 实机跑通 Bridge 任务。
+- 架构口径明确：不统一 Codex/OpenCode/Claude 的外部协议，只统一 MuserQuest 内部日志/结果/monitor 展示。Codex 继续使用 `codex app-server`，OpenCode 使用 `opencode acp`。Claude CLI 原生的 `stream-json`（含可选双向 stream-json）接口已调研并记录于 `docs/WORKER_MONITORING.md`，因本机没有 Claude Code CLI 与官方 CLI 登录，暂未实现/实机验证。
+
 ## 0.7.0 - 2026-12-28
 - `muserquest monitor <project>` 统一实时面板进入主程序：队列/运行中（耗时、超时上限、最近日志行、卡住检测）/最近结果，默认每 2 秒刷新，`--once` 单次快照。旧 `status`（含 `--watch`）已移除，由 `monitor` 替代（`service status` 子命令不受影响）；其余命令经 `docs/COMMAND_AUDIT.md` 审计后，保留 0.6 已有且仍承担唯一职责的入口。
 - 项目硬隔离加固：每个项目的队列、运行中状态、结果、日志、worktree 与新增的邮件核验记录都只位于该项目自己的 `.muserquest/`；移除 `init` 从当前工作目录读取模板的回退路径，模板仅来自安装目录或内嵌资源，避免不同项目通过 cwd 相互污染。

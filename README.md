@@ -114,6 +114,8 @@ muserquest cost ~/Projects/MyApp
 
 Codex Worker 默认优先使用 `codex app-server` 增强模式，实时把命令执行、文件变更、diff 与增量 token 写入任务日志；如果增强模式在 turn 开始前启动或协议失败，会自动回退到配置的 `codex exec` 模板。turn 一旦开始就不会重跑，避免重复修改文件。项目配置 `codex_app_server: false` 可关闭增强模式。
 
+OpenCode Worker 使用它自己的 ACP 接口 `opencode acp`（stdio JSON-RPC）：实时写入工具请求、进行中的命令、文件操作、退出码、助手文本分片、上下文用量和最终 Token。prompt 发出前握手失败才回退到配置的 `opencode run` 模板；prompt 已发出后不重跑。取消时先发送 `session/cancel`，再终止进程组。项目配置 `opencode_acp: false` 可关闭。不同 Worker 的外部协议保持独立，只统一写入任务日志和 monitor 展示；详见 [Worker 原生监控接口](docs/WORKER_MONITORING.md)。
+
 任务完成邮件唤醒（可选）：先运行 `muserquest callback setup --to <Muse 邮箱> --smtp-user <你的 Gmail>`，再通过本机环境变量 `MUSERQUEST_SMTP_PASSWORD` 提供应用专用密码（或按提示填写 `~/.muserquest/config.json`，权限 0600）。`muserquest callback test` 验证发信通道，`muserquest callback status` 查看配置。配置后，任务进入终态时 Bridge 会用已验证发件地址向 Muse 邮箱发送带任务 id、状态和一次性令牌的邮件；令牌同时保存在项目私有的 `.muserquest/callbacks/<task-id>.json` 中。Muse 需同时核对发件地址、任务 id 与令牌，任何一项不匹配都应忽略邮件。SMTP 失败只记任务日志，不影响任务结果。
 
 `cancel` 叫停排队中或运行中的任务（终止 Worker 进程组，结果标记 cancelled，worktree 与日志保留）；审查通过后 `merge` 一键合并到默认分支（先试合并查冲突，冲突中止不留半合并状态，`--cleanup` 同时清理 worktree 与分支）；`cost` 按任务与模型汇总耗时和 token 用量（Worker 未报告 token 时记未知，不估算）。

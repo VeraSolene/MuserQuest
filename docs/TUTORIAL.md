@@ -463,6 +463,8 @@ muserquest run-once ~/Projects/MyApp
 
 Codex Worker 会优先尝试 `codex app-server` 增强模式，把命令执行、文件变更、diff 与多次 token 用量更新实时写入任务日志（`monitor` 的“最近日志”会显示）。增强模式在 turn 开始前失败时会自动回退到正常的 `codex exec` 命令；turn 开始后失败不会重跑，避免重复修改文件或重复消耗额度。项目配置中设 `"codex_app_server": false` 可关闭增强模式。
 
+OpenCode Worker 使用其原生 `opencode acp`（Agent Client Protocol）接口，把工具请求、进行中的命令、文件操作、退出码、助手文本分片、上下文用量和最终 Token 写入日志；在 prompt 发出前的启动/握手失败才回退到原来的 `opencode run` 模板，发出后不重跑。用户取消时先发 ACP 的 `session/cancel`，再终止进程组。项目配置中设 `"opencode_acp": false` 可关闭。Codex、OpenCode 与未来的 Claude CLI 各自保留自己的原生协议，MuserQuest 只统一日志和 monitor 展示，详见 [Worker 原生监控接口](WORKER_MONITORING.md)。
+
 ### 10.3 启动 Bridge 守护进程
 
 前台运行：

@@ -33,7 +33,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.7.0"
+const version = "0.7.1"
 
 //go:embed templates/*.md
 var templateFS embed.FS
@@ -1563,6 +1563,48 @@ func executeTask(project, claimed string) taskResult {
 						reason = "unavailable"
 					}
 					logLine("codex app-server unavailable, falling back to exec: " + reason)
+					remaining := timeout - time.Since(workerStart)
+					if remaining <= 0 {
+						return context.DeadlineExceeded
+					}
+					if err := runExec(remaining); err != nil {
+						return err
+					}
+				}
+			} else if task["agent"] == "opencode" && opencodeACPEnabled(cfg) {
+				logLine("command: opencode acp (enhanced mode; exec is fallback)")
+				workerStart := time.Now()
+				acp := runOpenCodeACP(cmd[0], worktree, prompt,
+					task["model"].(string), timeout, logW, recordPID, cancelled)
+				if cancelled() || acp.cancelled {
+					return errCancelled
+				}
+				if acp.err == context.DeadlineExceeded {
+					return context.DeadlineExceeded
+				}
+				if acp.started {
+					code := acp.code
+					result.AgentExitCode = &code
+					out := tail(acp.output, 20000)
+					result.AgentOutput = &out
+					result.TokenInput, result.TokenOutput, result.TokenTotal = acp.tokenInput, acp.tokenOutput, acp.tokenTotal
+					if result.TokenTotal == nil && result.TokenInput != nil && result.TokenOutput != nil {
+						sum := *result.TokenInput + *result.TokenOutput
+						result.TokenTotal = &sum
+					}
+					if acp.code != 0 {
+						msg := acp.failure
+						if msg == "" {
+							msg = fmt.Sprintf("退出码 %d", acp.code)
+						}
+						return fmt.Errorf("Agent 失败（opencode acp）：%s", msg)
+					}
+				} else {
+					reason := acp.fallbackReason
+					if reason == "" {
+						reason = "unavailable"
+					}
+					logLine("opencode acp unavailable, falling back to exec: " + reason)
 					remaining := timeout - time.Since(workerStart)
 					if remaining <= 0 {
 						return context.DeadlineExceeded

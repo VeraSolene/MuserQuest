@@ -98,6 +98,8 @@ Every project is its own file-isolation boundary: source, the `.muserquest/` que
 
 For the Codex worker, MuserQuest prefers the enhanced `codex app-server` transport and streams command, file-change, diff and incremental token updates into the task log. If the enhanced transport fails before a turn starts, it falls back to the configured `codex exec` template. Once a turn has started it is never re-run as a fallback, which avoids duplicate file edits. Set `codex_app_server: false` in the project config to disable enhanced mode.
 
+The OpenCode worker uses its own native ACP interface, `opencode acp` (stdio JSON-RPC). It streams tool requests, in-progress commands, file operations, exit codes, assistant text chunks, context usage and final token usage into the task log. Only a handshake failure before the prompt falls back to the configured `opencode run` template; once the prompt is sent it is never re-run. Cancellation sends `session/cancel` first and then terminates the process group. Set `opencode_acp: false` in the project config to disable it. Each worker keeps its own external protocol; only the task log and monitor presentation are shared. See [native worker monitoring interfaces](docs/WORKER_MONITORING.md).
+
 Optional completion email: run `muserquest callback setup --to <Muse inbox> --smtp-user <your Gmail>` and provide a Gmail app-specific password through the local `MUSERQUEST_SMTP_PASSWORD` environment variable (or edit `~/.muserquest/config.json`, mode 0600, as instructed). Use `muserquest callback test` to check the mail path and `muserquest callback status` to inspect the config. Once configured, when a task reaches a terminal state Bridge emails the Muse inbox from the verified sender with the task id, status and a one-time token. The token is also persisted in the project-private `.muserquest/callbacks/<task-id>.json`. Muse must verify the sender address, task id and token; ignore the message if any of them does not match. An SMTP failure is only logged and never changes the task result. The SMTP app password is kept local in `~/.muserquest/config.json` (mode 0600); never commit it or paste it into chat.
 
 `cancel` stops a queued or running task (terminates the worker process group, marks the result cancelled, keeps worktree and log). After review, `merge` merges into the default branch (trial merge first; conflicts abort cleanly; `--cleanup` removes the task worktree and branch). `cost` summarizes duration and token usage per task and model (unknown when the worker does not report tokens; never estimated).
@@ -106,6 +108,7 @@ Optional completion email: run `muserquest callback setup --to <Muse inbox> --sm
 
 - [Chinese tutorial](docs/TUTORIAL.md)
 - [Workflow](docs/WORKFLOW.md)
+- [Worker monitoring interfaces](docs/WORKER_MONITORING.md)
 
 ## License
 
