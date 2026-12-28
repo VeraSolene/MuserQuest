@@ -1,0 +1,2031 @@
+// MuserQuest: local project manager bridge for user-selected workers
+// (Codex / Claude / Gemini / OpenCode CLIs, incl. desktop-bundled ones).
+//
+// Single static binary, standard library only. The bridge watches registered
+// projects' .muserquest/queue folders, claims task JSON files atomically,
+// runs the selected agent CLI in an isolated Git worktree, runs acceptance
+// commands, and writes structured results for MuserQuest to review.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+const version = "0.4.0"
+
+//go:embed templates/*.md
+var templateFS embed.FS
+
+// ---- worker registry ----
+//
+// Workers are CLI adapters, not hard-coded branches. Each runs an
+// existing coding-agent CLI (argv template, {model}/{effort}/{prompt}
+// placeholders; prompt goes on stdin when the template has no {prompt}).
+// API-only models are not workers: they cannot run shell commands or
+// edit files themselves. Users who want DeepSeek/GLM/Kimi/Qwen models
+// reach them through OpenCode, which supports those providers.
+
+type workerDef struct {
+	Name         string
+	Label        string
+	Desc         string
+	Need         string
+	DefaultModel string
+	Binary       string
+	Command      []string
+	Guide        []string
+}
+
+var workerRegistry = []workerDef{
+	{
+		Name: "codex", Label: "Codex CLI",
+		Desc: "OpenAI 编码 Agent，自动派工与档位路由成熟",
+		Need: "Codex 桌面端或 Codex CLI，并登录", DefaultModel: "gpt-6.2-sol", Binary: "codex",
+		Command: []string{"codex", "exec", "--sandbox", "workspace-write", "-m", "{model}", "-c", `model_reasoning_effort="{effort}"`, "-"},
+		Guide: []string{
+			"Codex：装了 Codex / ChatGPT 桌面端即可，MuserQuest 会自动检测桌面端内置的 codex 二进制，无需再装 CLI。",
+			"没装桌面端时，按 OpenAI 官方 Codex 文档安装 CLI 并完成登录（同一账号/订阅）。",
+			"安装后在终端运行：codex --version",
+			"再运行：muserquest doctor",
+		},
+	},
+	{
+		Name: "claude", Label: "Claude CLI",
+		Desc: "Anthropic Claude Code，适合已有 Claude 订阅",
+		Need: "Claude 桌面端或 Claude CLI，并登录", DefaultModel: "sonnet", Binary: "claude",
+		Command: []string{"claude", "-p", "--model", "{model}"},
+		Guide: []string{
+			"Claude：装了 Claude 桌面端即可，MuserQuest 会自动检测桌面端内置的 Claude Code 二进制，无需再装 CLI。",
+			"没装桌面端时，按 Anthropic 官方 Claude Code 文档安装 CLI 并完成登录（同一账号/订阅）。",
+			"安装后在终端运行：claude --version",
+			"再运行：muserquest doctor",
+		},
+	},
+	{
+		Name: "gemini", Label: "Gemini CLI",
+		Desc: "Google Gemini CLI headless 模式",
+		Need: "安装 Gemini CLI 并登录", DefaultModel: "gemini-2.5-pro", Binary: "gemini",
+		Command: []string{"gemini", "--approval-mode", "auto_edit", "-m", "{model}", "-p", "{prompt}"},
+		Guide: []string{
+			"Gemini CLI：按 Google 官方 Gemini CLI 文档安装，并完成登录。",
+			"安装后在终端运行：gemini --version",
+			"再运行：muserquest doctor",
+		},
+	},
+	{
+		Name: "opencode", Label: "OpenCode",
+		Desc: "开源编码 Agent，可接 GLM/Kimi/Qwen/DeepSeek 等多家模型",
+		Need: "安装 OpenCode 并配置模型供应商", DefaultModel: "zhipu/glm-4.6", Binary: "opencode",
+		Command: []string{"opencode", "run", "--model", "{model}", "{prompt}"},
+		Guide: []string{
+			"OpenCode：按 OpenCode 官方文档安装，并配置要用的模型供应商（GLM/Kimi/Qwen/DeepSeek 等）。",
+			"安装后在终端运行：opencode --version",
+			"模型名用 供应商/模型 形式，如 zhipu/glm-4.6，以 OpenCode 当前支持为准。",
+			"再运行：muserquest doctor",
+		},
+	},
+}
+
+func workerByName(name string) (workerDef, bool) {
+	for _, w := range workerRegistry {
+		if w.Name == name {
+			return w, true
+		}
+	}
+	return workerDef{}, false
+}
+
+func workerNames() []string {
+	var names []string
+	for _, w := range workerRegistry {
+		names = append(names, w.Name)
+	}
+	return names
+}
+
+// removedAPIWorkers were selectable in an unreleased build. They are
+// rejected with a migration hint instead of a generic unknown-worker error.
+var removedAPIWorkers = map[string]bool{
+	"deepseek": true, "glm": true, "kimi": true, "qwen": true,
+}
+
+func isRemovedAPIWorker(name string) bool { return removedAPIWorkers[name] }
+
+func removedWorkerHint(name string) string {
+	return fmt.Sprintf("Worker %s 已移除：API 型模型不能执行 shell，MuserQuest 只支持 CLI 型 Worker（%s），或在 config 的 agent_commands 中自定义 CLI。想用 DeepSeek/GLM/Kimi/Qwen 模型可通过 OpenCode 接入，Gemini 请用 Gemini CLI。请运行 muserquest setup 改选。",
+		name, strings.Join(workerNames(), "/"))
+}
+
+// isKnownWorker reports whether name is a built-in CLI worker or a
+// user-defined CLI command (config agent_commands).
+func isKnownWorker(cfg jsonMap, name string) bool {
+	if _, ok := workerByName(name); ok {
+		return true
+	}
+	_, ok := agentCommand(cfg, name)
+	return ok
+}
+
+func defaultModelFor(name string) string {
+	if w, ok := workerByName(name); ok {
+		return w.DefaultModel
+	}
+	return "default"
+}
+
+type jsonMap = map[string]any
+
+func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+
+var slugRe = regexp.MustCompile(`[^a-zA-Z0-9]+`)
+
+func slugify(text string) string {
+	s := strings.Trim(slugRe.ReplaceAllString(strings.ToLower(text), "-"), "-")
+	if s == "" {
+		s = "task"
+	}
+	if len(s) > 48 {
+		s = s[:48]
+	}
+	return s
+}
+
+func homeDir() string {
+	if h := os.Getenv("MUSERQUEST_HOME"); h != "" {
+		return expandPath(h)
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".muserquest")
+}
+
+func expandPath(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		home, _ := os.UserHomeDir()
+		if p == "~" {
+			return home
+		}
+		return filepath.Join(home, p[2:])
+	}
+	return p
+}
+
+func absPath(p string) string {
+	p = expandPath(p)
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved
+	}
+	return abs
+}
+
+func readJSON(path string, def any) any {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return def
+	}
+	var v any
+	if err := json.Unmarshal(data, &v); err != nil {
+		return def
+	}
+	return v
+}
+
+func marshalJSON(data any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(data); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func writeJSON(path string, data any) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	content, err := marshalJSON(data)
+	if err != nil {
+		return err
+	}
+	var rnd [8]byte
+	_, _ = rand.Read(rnd[:])
+	tmp := path + "." + hex.EncodeToString(rnd[:]) + ".tmp"
+	if err := os.WriteFile(tmp, content, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+type cmdResult struct {
+	stdout, stderr string
+	code           int
+	err            error // timeout or start failure
+}
+
+func runCmd(timeout time.Duration, dir, input, name string, args ...string) cmdResult {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	if input != "" {
+		cmd.Stdin = strings.NewReader(input)
+	}
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err := cmd.Run()
+	res := cmdResult{stdout: outBuf.String(), stderr: errBuf.String()}
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			res.code = exitErr.ExitCode()
+		} else {
+			res.code = -1
+			res.err = err
+		}
+		if ctx.Err() == context.DeadlineExceeded {
+			res.err = context.DeadlineExceeded
+		}
+	}
+	return res
+}
+
+func runShell(timeout time.Duration, dir, command string) cmdResult {
+	if runtime.GOOS == "windows" {
+		return runCmd(timeout, dir, "", "cmd", "/c", command)
+	}
+	return runCmd(timeout, dir, "", "sh", "-c", command)
+}
+
+func git(project string, timeout time.Duration, args ...string) cmdResult {
+	return runCmd(timeout, project, "", "git", args...)
+}
+
+func whichVersion(name string) (installed bool, ver string) {
+	exe, err := exec.LookPath(name)
+	if err != nil {
+		return false, ""
+	}
+	p := runCmd(10*time.Second, "", "", exe, "--version")
+	out := strings.TrimSpace(p.stdout)
+	if out == "" {
+		out = strings.TrimSpace(p.stderr)
+	}
+	if out != "" {
+		ver = strings.SplitN(out, "\n", 2)[0]
+		ver = strings.TrimRight(ver, "\r")
+	}
+	if p.err != nil {
+		ver = fmt.Sprintf("version check failed: %v", p.err)
+	}
+	return true, ver
+}
+
+// ---- global / project config (JSON formats compatible with the Python core) ----
+
+func globalConfigPath() string { return filepath.Join(homeDir(), "config.json") }
+
+func loadGlobalConfig() jsonMap {
+	cfg := jsonMap{"default_agent": "codex", "max_workers": 2, "poll_seconds": 3}
+	if stored, ok := readJSON(globalConfigPath(), jsonMap{}).(jsonMap); ok {
+		for k, v := range stored {
+			cfg[k] = v
+		}
+	}
+	return cfg
+}
+
+func saveGlobalConfig(cfg jsonMap) error { return writeJSON(globalConfigPath(), cfg) }
+
+func projectsPath() string { return filepath.Join(homeDir(), "projects.json") }
+
+func loadProjects() []string {
+	raw, ok := readJSON(projectsPath(), []any{}).([]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, v := range raw {
+		if s, ok := v.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func registerProject(project string) {
+	var projects []any
+	for _, p := range loadProjects() {
+		if expandPath(p) != project {
+			projects = append(projects, p)
+		}
+	}
+	projects = append(projects, project)
+	_ = writeJSON(projectsPath(), projects)
+}
+
+type projectDirs struct {
+	base, queue, running, results, logs, worktrees, config string
+}
+
+func dirsFor(project string) projectDirs {
+	base := filepath.Join(project, ".muserquest")
+	return projectDirs{
+		base: base, queue: filepath.Join(base, "queue"),
+		running: filepath.Join(base, "running"), results: filepath.Join(base, "results"),
+		logs: filepath.Join(base, "logs"), worktrees: filepath.Join(base, "worktrees"),
+		config: filepath.Join(base, "config.json"),
+	}
+}
+
+func ensureProjectDirs(project string) projectDirs {
+	d := dirsFor(project)
+	for _, p := range []string{d.queue, d.running, d.results, d.logs, d.worktrees} {
+		_ = os.MkdirAll(p, 0o755)
+	}
+	return d
+}
+
+func toStringSlice(v any) ([]string, bool) {
+	switch t := v.(type) {
+	case []string:
+		return t, true
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, e := range t {
+			s, ok := e.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, s)
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+func toInt(v any) (int, bool) {
+	switch t := v.(type) {
+	case float64:
+		if t == float64(int(t)) {
+			return int(t), true
+		}
+	case int:
+		return t, true
+	case json.Number:
+		n, err := t.Int64()
+		return int(n), err == nil
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(t))
+		return n, err == nil
+	}
+	return 0, false
+}
+
+func getString(m jsonMap, key, def string) string {
+	if s, ok := m[key].(string); ok && s != "" {
+		return s
+	}
+	return def
+}
+
+// loadProjectConfigRaw returns the merged config as stored on disk.
+func loadProjectConfigRaw(project string) jsonMap {
+	cfg := jsonMap{
+		"agent":            getString(loadGlobalConfig(), "default_agent", "codex"),
+		"base_branch":      "main",
+		"max_task_seconds": 3600,
+	}
+	stored, _ := readJSON(dirsFor(project).config, jsonMap{}).(jsonMap)
+	for k, v := range stored {
+		cfg[k] = v
+	}
+	commands := jsonMap{}
+	for _, w := range workerRegistry {
+		commands[w.Name] = stringsToAny(w.Command)
+	}
+	if storedCmds, ok := stored["agent_commands"].(jsonMap); ok {
+		for k, v := range storedCmds {
+			commands[k] = v
+		}
+	}
+	cfg["agent_commands"] = commands
+	return cfg
+}
+
+func stringsToAny(in []string) []any {
+	out := make([]any, len(in))
+	for i, s := range in {
+		out[i] = s
+	}
+	return out
+}
+
+func agentCommand(cfg jsonMap, agent string) ([]string, bool) {
+	cmds, ok := cfg["agent_commands"].(jsonMap)
+	if !ok {
+		return nil, false
+	}
+	parts, ok := toStringSlice(cmds[agent])
+	return parts, ok && len(parts) > 0
+}
+
+func platformName() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "macOS"
+	case "windows":
+		return "Windows"
+	case "linux":
+		return "Linux"
+	}
+	return runtime.GOOS
+}
+
+// ---- desktop app binary detection ----
+//
+// Codex / Claude desktop apps bundle a CLI binary that is not on PATH.
+// Detection order: PATH first, then known desktop-bundled locations,
+// then guide the user to install the CLI (same account/subscription).
+// Bundled layouts are not public API and may change between versions;
+// a miss simply falls back to the CLI install guide.
+
+type binarySource string
+
+const (
+	sourceCLI     binarySource = "cli"
+	sourceDesktop binarySource = "desktop"
+)
+
+func isExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Ext(path), ".exe")
+	}
+	return info.Mode()&0o111 != 0
+}
+
+// naturalLess compares strings with numeric runs compared by value, so
+// version directories sort 1.9 < 1.10.
+func naturalLess(a, b string) bool {
+	ai, bi := 0, 0
+	for ai < len(a) && bi < len(b) {
+		ac, bc := a[ai], b[bi]
+		if ac >= '0' && ac <= '9' && bc >= '0' && bc <= '9' {
+			aj, bj := ai, bi
+			for aj < len(a) && a[aj] >= '0' && a[aj] <= '9' {
+				aj++
+			}
+			for bj < len(b) && b[bj] >= '0' && b[bj] <= '9' {
+				bj++
+			}
+			an := strings.TrimLeft(a[ai:aj], "0")
+			bn := strings.TrimLeft(b[bi:bj], "0")
+			if len(an) != len(bn) {
+				return len(an) < len(bn)
+			}
+			if an != bn {
+				return an < bn
+			}
+			ai, bi = aj, bj
+			continue
+		}
+		if ac != bc {
+			return ac < bc
+		}
+		ai++
+		bi++
+	}
+	return len(a)-ai < len(b)-bi
+}
+
+// globLatestExecutable returns the newest (natural sort) executable
+// matching pattern, or "".
+func globLatestExecutable(pattern string) string {
+	matches, _ := filepath.Glob(pattern)
+	var execs []string
+	for _, m := range matches {
+		if isExecutableFile(m) {
+			execs = append(execs, m)
+		}
+	}
+	if len(execs) == 0 {
+		return ""
+	}
+	sort.Slice(execs, func(i, j int) bool { return naturalLess(execs[i], execs[j]) })
+	return execs[len(execs)-1]
+}
+
+// findInBundle searches root up to maxDepth levels for an executable
+// named binary, preferring the shallowest match.
+func findInBundle(root, binary string, maxDepth int) string {
+	var found []string
+	var walk func(dir string, depth int)
+	walk = func(dir string, depth int) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			path := filepath.Join(dir, e.Name())
+			if e.IsDir() {
+				if depth < maxDepth {
+					walk(path, depth+1)
+				}
+				continue
+			}
+			if e.Name() == binary && isExecutableFile(path) {
+				found = append(found, path)
+			}
+		}
+	}
+	walk(root, 0)
+	if len(found) == 0 {
+		return ""
+	}
+	sort.Slice(found, func(i, j int) bool {
+		di := strings.Count(found[i], string(filepath.Separator))
+		dj := strings.Count(found[j], string(filepath.Separator))
+		if di != dj {
+			return di < dj
+		}
+		return naturalLess(found[i], found[j])
+	})
+	return found[0]
+}
+
+type desktopCandidate struct {
+	exact  string // exact path
+	glob   string // glob pattern, newest wins
+	bundle string // app bundle root to search (limited depth)
+	binary string // file name to find inside bundle
+}
+
+// desktopCandidatesFor lists known desktop-bundled locations for a
+// worker. Only codex/claude have desktop apps; others return nil.
+func desktopCandidatesFor(goos, home, appData, programFiles, name string) []desktopCandidate {
+	switch name {
+	case "codex":
+		switch goos {
+		case "darwin":
+			return []desktopCandidate{
+				{exact: "/Applications/Codex.app/Contents/Resources/codex"},
+				{bundle: "/Applications/ChatGPT.app", binary: "codex"},
+			}
+		case "windows":
+			if programFiles == "" {
+				return nil
+			}
+			return []desktopCandidate{
+				{glob: filepath.Join(programFiles, "WindowsApps", "OpenAI.Codex_*", "app", "resources", "codex.exe")},
+			}
+		}
+	case "claude":
+		switch goos {
+		case "darwin":
+			var out []desktopCandidate
+			if home != "" {
+				out = append(out, desktopCandidate{
+					glob: filepath.Join(home, "Library", "Application Support", "Claude", "claude-code", "*", "claude"),
+				})
+			}
+			out = append(out, desktopCandidate{bundle: "/Applications/Claude.app", binary: "claude"})
+			return out
+		case "windows":
+			if appData == "" {
+				return nil
+			}
+			return []desktopCandidate{
+				{glob: filepath.Join(appData, "Claude", "claude-code", "*", "claude.exe")},
+			}
+		}
+	}
+	return nil
+}
+
+func findDesktopBinary(name string) string {
+	home, _ := os.UserHomeDir()
+	for _, c := range desktopCandidatesFor(runtime.GOOS, home, os.Getenv("APPDATA"), os.Getenv("ProgramFiles"), name) {
+		switch {
+		case c.exact != "":
+			if isExecutableFile(c.exact) {
+				return c.exact
+			}
+		case c.glob != "":
+			if hit := globLatestExecutable(c.glob); hit != "" {
+				return hit
+			}
+		case c.bundle != "":
+			if hit := findInBundle(c.bundle, c.binary, 6); hit != "" {
+				return hit
+			}
+		}
+	}
+	return ""
+}
+
+// detectWorkerBinary resolves the executable for a worker: PATH first,
+// then the desktop-bundled binary for codex/claude. A custom command
+// whose program differs from the built-in binary is respected as-is.
+func detectWorkerBinary(name, binary string) (path string, source binarySource, ok bool) {
+	if exe, err := exec.LookPath(binary); err == nil {
+		return exe, sourceCLI, true
+	}
+	if w, isBuiltin := workerByName(name); isBuiltin && binary == w.Binary {
+		if hit := findDesktopBinary(name); hit != "" {
+			return hit, sourceDesktop, true
+		}
+	}
+	return "", "", false
+}
+
+func versionOf(exe string) string {
+	p := runCmd(10*time.Second, "", "", exe, "--version")
+	out := strings.TrimSpace(p.stdout)
+	if out == "" {
+		out = strings.TrimSpace(p.stderr)
+	}
+	if out != "" {
+		ver := strings.SplitN(out, "\n", 2)[0]
+		return strings.TrimRight(ver, "\r")
+	}
+	if p.err != nil {
+		return fmt.Sprintf("version check failed: %v", p.err)
+	}
+	return "已安装"
+}
+
+// ---- doctor / setup ----
+
+// workerStatus reports whether a worker looks usable right now and
+// where its binary comes from (CLI on PATH vs desktop-bundled).
+func workerStatus(cfg jsonMap, name string) (ready bool, detail string) {
+	binary := name
+	if w, ok := workerByName(name); ok && w.Binary != "" {
+		binary = w.Binary
+	}
+	if tmpl, ok := agentCommand(cfg, name); ok && len(tmpl) > 0 {
+		binary = tmpl[0]
+	}
+	path, source, ok := detectWorkerBinary(name, binary)
+	if !ok {
+		return false, "未安装"
+	}
+	return true, formatWorkerDetail(source, path, versionOf(path))
+}
+
+func formatWorkerDetail(source binarySource, path, ver string) string {
+	if source == sourceDesktop {
+		return fmt.Sprintf("桌面端内置：%s（%s）", ver, path)
+	}
+	return "CLI：" + ver
+}
+
+func printWorkerList(cfg jsonMap, selected string) {
+	fmt.Println("可用 Worker（muserquest setup --agent <名称> 选择）：")
+	for _, w := range workerRegistry {
+		ready, detail := workerStatus(cfg, w.Name)
+		mark := "○"
+		if ready {
+			mark = "✓"
+		}
+		sel := ""
+		if w.Name == selected {
+			sel = " ← 当前默认"
+		}
+		fmt.Printf("  %s %-9s %-16s %s%s\n", mark, w.Name, w.Label, detail, sel)
+	}
+	fmt.Println("  自定义 CLI：config 的 agent_commands，见教程。想用 DeepSeek/GLM/Kimi/Qwen 模型可通过 OpenCode 接入。")
+}
+
+func printDoctor(agent string) int {
+	global := loadGlobalConfig()
+	selected := agent
+	if selected == "" {
+		selected = getString(global, "default_agent", "codex")
+	}
+	// Doctor has no project context; use global config merged with defaults.
+	cfg := jsonMap{"agent_commands": jsonMap{}}
+	for _, w := range workerRegistry {
+		cfg["agent_commands"].(jsonMap)[w.Name] = stringsToAny(w.Command)
+	}
+	if storedCmds, ok := global["agent_commands"].(jsonMap); ok {
+		for k, v := range storedCmds {
+			cfg["agent_commands"].(jsonMap)[k] = v
+		}
+	}
+	fmt.Println("MuserQuest 环境检查（https://muser.quest）")
+	fmt.Printf("操作系统：%s %s / MuserQuest %s\n", platformName(), runtime.GOARCH, version)
+	fmt.Printf("默认执行 Worker：%s\n", selected)
+	gitOK, gitVer := whichVersion("git")
+	if gitOK {
+		fmt.Printf("✓ Git：%s\n", gitVer)
+	} else {
+		fmt.Println("✗ Git：未安装（必需依赖，worktree 隔离靠它）")
+		fmt.Println("提示：请按官方渠道安装：https://git-scm.com/downloads")
+		switch runtime.GOOS {
+		case "windows":
+			fmt.Println("  Windows 也可在 PowerShell 运行：winget install --id Git.Git -e")
+		case "darwin":
+			fmt.Println("  macOS 也可运行：xcode-select --install")
+		case "linux":
+			fmt.Println("  Linux 可用系统包管理器安装 git 包。")
+		}
+	}
+	printWorkerList(cfg, selected)
+	if isRemovedAPIWorker(selected) {
+		fmt.Printf("\n%s\n", removedWorkerHint(selected))
+		return 2
+	}
+	if !isKnownWorker(cfg, selected) {
+		fmt.Printf("\n未知 Worker：%s。可用：%s，或在 config 中自定义。\n",
+			selected, strings.Join(workerNames(), "/"))
+		return 2
+	}
+	ready, detail := workerStatus(cfg, selected)
+	if !ready {
+		fmt.Printf("\n所选 Worker（%s）尚不可用：%s\n", selected, detail)
+		if w, ok := workerByName(selected); ok {
+			for _, line := range w.Guide {
+				fmt.Printf("- %s\n", line)
+			}
+		}
+		return 2
+	}
+	if !gitOK {
+		return 2
+	}
+	fmt.Println("\nBridge：可用（muserquest bridge daemon / run-once）")
+	return 0
+}
+
+func stdinIsTTY() bool {
+	fi, err := os.Stdin.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+func cmdSetup(agent string, maxWorkers int) int {
+	cfg := loadGlobalConfig()
+	if old := getString(cfg, "default_agent", ""); isRemovedAPIWorker(old) && agent == "" {
+		fmt.Println(removedWorkerHint(old))
+	}
+	if agent == "" {
+		if stdinIsTTY() {
+			fmt.Println("选择 MuserQuest 执行 Worker（纯本地 JSON + Git）：")
+			for i, w := range workerRegistry {
+				fmt.Printf("%d) %-9s %s — %s（需要：%s）\n", i+1, w.Name, w.Label, w.Desc, w.Need)
+			}
+			fmt.Println("自定义 CLI Worker：在 config 中配置 agent_commands 后用 --agent <名称> 选择。想用 DeepSeek/GLM/Kimi/Qwen 模型可通过 OpenCode 接入。")
+			fmt.Print("请输入编号或名称 [1]：")
+			line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+			choice := strings.TrimSpace(line)
+			agent = "codex"
+			if n, err := strconv.Atoi(choice); err == nil && n >= 1 && n <= len(workerRegistry) {
+				agent = workerRegistry[n-1].Name
+			} else if choice != "" {
+				agent = choice
+			}
+		} else {
+			agent = getString(cfg, "default_agent", "codex")
+		}
+	}
+	probe := jsonMap{"agent_commands": cfg["agent_commands"]}
+	if isRemovedAPIWorker(agent) {
+		fmt.Println(removedWorkerHint(agent))
+		return 2
+	}
+	if !isKnownWorker(probe, agent) {
+		fmt.Printf("未知 Worker：%s。可用：%s，或先在 config 中自定义 agent_commands。\n",
+			agent, strings.Join(workerNames(), "/"))
+		return 2
+	}
+	cfg["default_agent"] = agent
+	cfg["max_workers"] = maxWorkers
+	if err := saveGlobalConfig(cfg); err != nil {
+		fmt.Println(err)
+		return 1
+	}
+	fmt.Printf("已保存默认 Worker：%s；最大并行 Worker：%d\n", agent, maxWorkers)
+	return printDoctor(agent)
+}
+
+// ---- init ----
+
+func templateContent(name string) (string, bool) {
+	var candidates []string
+	if exe, err := os.Executable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+		exeDir := filepath.Dir(exe)
+		candidates = append(candidates,
+			filepath.Join(exeDir, "templates", name),
+			filepath.Join(exeDir, "..", "templates", name),
+		)
+	}
+	candidates = append(candidates, filepath.Join(homeDir(), "app", "templates", name))
+	if cwd, err := os.Getwd(); err == nil {
+		candidates = append(candidates, filepath.Join(cwd, "templates", name))
+	}
+	for _, c := range candidates {
+		if data, err := os.ReadFile(c); err == nil {
+			return string(data), true
+		}
+	}
+	if data, err := templateFS.ReadFile("templates/" + name); err == nil {
+		return string(data), true
+	}
+	return "", false
+}
+
+func copyTemplate(name, dest string, replacements map[string]string) {
+	if _, err := os.Stat(dest); err == nil {
+		return
+	}
+	text, ok := templateContent(name)
+	if !ok {
+		return
+	}
+	for k, v := range replacements {
+		text = strings.ReplaceAll(text, "{{"+k+"}}", v)
+	}
+	_ = os.MkdirAll(filepath.Dir(dest), 0o755)
+	_ = os.WriteFile(dest, []byte(text), 0o644)
+}
+
+func ensureGitignore(project string) {
+	path := filepath.Join(project, ".gitignore")
+	var lines []string
+	if data, err := os.ReadFile(path); err == nil {
+		lines = strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+		for len(lines) > 0 && lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
+		}
+	}
+	wanted := []string{".muserquest/queue/", ".muserquest/running/", ".muserquest/results/",
+		".muserquest/logs/", ".muserquest/worktrees/", ".env", ".env.*", "!.env.example"}
+	changed := false
+	for _, w := range wanted {
+		found := false
+		for _, l := range lines {
+			if l == w {
+				found = true
+				break
+			}
+		}
+		if !found {
+			lines = append(lines, w)
+			changed = true
+		}
+	}
+	if changed {
+		_ = os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	}
+}
+
+type initOptions struct {
+	path, name, agent, baseBranch string
+	noGit                         bool
+}
+
+func cmdInit(o initOptions) int {
+	project := absPath(o.path)
+	name := o.name
+	if name == "" {
+		name = filepath.Base(project)
+	}
+	agent := o.agent
+	if agent == "" {
+		agent = getString(loadGlobalConfig(), "default_agent", "codex")
+	}
+	if isRemovedAPIWorker(agent) {
+		fmt.Println(removedWorkerHint(agent))
+		return 2
+	}
+	if probe := loadProjectConfigRaw(absPath(o.path)); !isKnownWorker(probe, agent) {
+		fmt.Printf("未知 Worker：%s。可用：%s，或先在 config 中自定义 agent_commands。\n", agent, strings.Join(workerNames(), "/"))
+		return 2
+	}
+	nonEmpty := false
+	if entries, err := os.ReadDir(project); err == nil && len(entries) > 0 {
+		nonEmpty = true
+	}
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		fmt.Println(err)
+		return 1
+	}
+	if nonEmpty {
+		fmt.Printf("注意：目录已存在且非空，将导入现有项目，不覆盖已有文件：%s\n", project)
+	}
+	dirs := ensureProjectDirs(project)
+	replacements := map[string]string{"PROJECT_NAME": name, "AGENT": agent}
+	copyTemplate("AGENTS.md", filepath.Join(project, "AGENTS.md"), replacements)
+	copyTemplate("README.muserquest.md", filepath.Join(project, "docs", "muserquest", "README.md"), replacements)
+	for _, report := range []string{"01-feasibility.md", "02-requirements.md", "03-ui-ux.md",
+		"04-development-plan.md", "05-development-log.md", "06-review-log.md"} {
+		copyTemplate(report, filepath.Join(project, "docs", "muserquest", report), replacements)
+	}
+	ensureGitignore(project)
+
+	cfg := loadProjectConfigRaw(project)
+	cfg["project_name"] = name
+	cfg["agent"] = agent
+	cfg["base_branch"] = o.baseBranch
+	_ = writeJSON(dirs.config, cfg)
+
+	isRepo := fileExists(filepath.Join(project, ".git"))
+	if !isRepo && !o.noGit {
+		p := git(project, 60*time.Second, "init", "-b", o.baseBranch)
+		if p.code != 0 { // older Git fallback
+			git(project, 60*time.Second, "init")
+		}
+		isRepo = fileExists(filepath.Join(project, ".git"))
+		if isRepo {
+			fmt.Println("已初始化本地 Git 仓库。")
+		} else {
+			fmt.Println("Git 初始化失败，请先运行 muserquest doctor。")
+		}
+	}
+	if isRepo {
+		head := git(project, 60*time.Second, "rev-parse", "--verify", "HEAD")
+		if head.code != 0 {
+			if nonEmpty {
+				// Never sweep a pre-existing directory into a commit: it may
+				// contain secrets or large files the user has not reviewed.
+				fmt.Println("尚未创建初始提交：目录原有文件未被自动加入 Git。请先检查文件（尤其密钥），")
+				fmt.Println("再手动 git add / git commit；Bridge 需要至少一个提交来创建 worktree。")
+			} else {
+				git(project, 60*time.Second, "add", "--", "AGENTS.md", ".gitignore", "docs/muserquest")
+				commit := git(project, 60*time.Second, "commit", "-m", "chore: initialize MuserQuest project")
+				if commit.code == 0 {
+					fmt.Println("已创建初始提交（仅包含 MuserQuest 生成文件）。")
+				} else {
+					fmt.Println("尚未创建初始提交。请先配置 Git 用户名/邮箱，再提交；Bridge 需要至少一个提交来创建 worktree。")
+					fmt.Println(strings.TrimSpace(firstNonEmpty(commit.stderr, commit.stdout)))
+				}
+			}
+		}
+	}
+
+	registerProject(project)
+	fmt.Println("\n项目已导入 MuserQuest")
+	fmt.Printf("本地目录：%s\n", project)
+	fmt.Printf("执行 Agent：%s\n", agent)
+	fmt.Printf("默认分支：%s\n", o.baseBranch)
+	fmt.Println("下一步：对 MuserQuest 说 /muserquest + 需求；或用 muserquest enqueue 添加任务。纯本地 JSON + Git。")
+	return 0
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// ---- tasks ----
+
+var (
+	taskIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	modelRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$`)
+)
+
+func normalizeTask(raw jsonMap, project string) (jsonMap, error) {
+	cfg := loadProjectConfigRaw(project)
+	task := jsonMap{}
+	for k, v := range raw {
+		task[k] = v
+	}
+	if _, ok := task["id"]; !ok {
+		var rnd [3]byte
+		_, _ = rand.Read(rnd[:])
+		task["id"] = time.Now().Format("20060102150405") + "-" + hex.EncodeToString(rnd[:])
+	}
+	if _, ok := task["title"]; !ok {
+		task["title"] = "Untitled task"
+	}
+	if _, ok := task["agent"]; !ok {
+		task["agent"] = getString(cfg, "agent", "codex")
+	}
+	if _, ok := task["model"]; !ok {
+		agentName, _ := task["agent"].(string)
+		task["model"] = defaultModelFor(agentName)
+	}
+	if _, ok := task["effort"]; !ok {
+		task["effort"] = "medium"
+	}
+	if _, ok := task["timeout_seconds"]; !ok {
+		if n, ok := toInt(cfg["max_task_seconds"]); ok {
+			task["timeout_seconds"] = n
+		} else {
+			task["timeout_seconds"] = 3600
+		}
+	}
+	for _, field := range []string{"acceptance_commands", "allowed_paths", "forbidden"} {
+		if _, ok := task[field]; !ok {
+			task[field] = []any{}
+		}
+	}
+	if _, ok := task["dry_run"]; !ok {
+		task["dry_run"] = false
+	}
+	if prompt, _ := task["prompt"].(string); prompt == "" {
+		return nil, errors.New("任务缺少 prompt")
+	}
+	agentName, _ := task["agent"].(string)
+	if isRemovedAPIWorker(agentName) {
+		return nil, errors.New(removedWorkerHint(agentName))
+	}
+	if !isKnownWorker(cfg, agentName) {
+		return nil, fmt.Errorf("未知 Worker：%s。可用：%s，或在 config 中自定义 agent_commands",
+			agentName, strings.Join(workerNames(), "/"))
+	}
+	// Task fields become filesystem paths, a Git branch and CLI arguments.
+	// Reject anything that could escape .muserquest/ or be read as a flag.
+	id, _ := task["id"].(string)
+	if !taskIDRe.MatchString(id) || strings.Contains(id, "..") {
+		return nil, errors.New("任务 id 只能包含字母、数字、点、下划线和连字符，且不能包含 ..")
+	}
+	model, _ := task["model"].(string)
+	if !modelRe.MatchString(model) {
+		return nil, errors.New("model 格式不合法")
+	}
+	switch task["effort"] {
+	case "low", "medium", "high", "xhigh", "max":
+	default:
+		return nil, errors.New("effort 只能是 low/medium/high/xhigh/max")
+	}
+	timeout, ok := toInt(task["timeout_seconds"])
+	if !ok {
+		return nil, errors.New("timeout_seconds 必须是整数")
+	}
+	if timeout < 1 || timeout > 86400 {
+		return nil, errors.New("timeout_seconds 必须在 1 到 86400 之间")
+	}
+	task["timeout_seconds"] = timeout
+	for _, field := range []string{"acceptance_commands", "allowed_paths", "forbidden"} {
+		list, ok := toStringSlice(task[field])
+		if !ok {
+			return nil, fmt.Errorf("%s 必须是字符串数组", field)
+		}
+		task[field] = stringsToAny(list)
+	}
+	allowed, _ := toStringSlice(task["allowed_paths"])
+	for _, entry := range allowed {
+		parts := strings.Split(strings.ReplaceAll(entry, `\`, "/"), "/")
+		bad := strings.HasPrefix(entry, "/") || strings.HasPrefix(entry, "~")
+		for _, part := range parts {
+			if part == ".." {
+				bad = true
+			}
+		}
+		if bad {
+			return nil, errors.New("allowed_paths 只能是项目内的相对路径")
+		}
+	}
+	return task, nil
+}
+
+type statusEntry struct {
+	code, path string
+}
+
+func changedEntries(worktree string) []statusEntry {
+	p := git(worktree, 60*time.Second, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	var raw []string
+	for _, e := range strings.Split(p.stdout, "\x00") {
+		if e != "" {
+			raw = append(raw, e)
+		}
+	}
+	var entries []statusEntry
+	for i := 0; i < len(raw); i++ {
+		entry := raw[i]
+		if len(entry) < 4 {
+			continue
+		}
+		entries = append(entries, statusEntry{entry[:2], entry[3:]})
+		if strings.HasPrefix(strings.TrimSpace(entry[:2]), "R") || strings.HasPrefix(strings.TrimSpace(entry[:2]), "C") {
+			i++ // rename/copy: next NUL field is the original path
+			if i < len(raw) {
+				entries = append(entries, statusEntry{entry[:2], raw[i]})
+			}
+		}
+	}
+	return entries
+}
+
+func changedFiles(worktree string) []string {
+	var files []string
+	for _, e := range changedEntries(worktree) {
+		files = append(files, e.path)
+	}
+	return files
+}
+
+func scopeViolations(files, allowedPaths []string) []string {
+	if len(allowedPaths) == 0 {
+		return nil
+	}
+	var allowed []string
+	for _, a := range allowedPaths {
+		allowed = append(allowed, strings.Trim(strings.ReplaceAll(a, `\`, "/"), "/"))
+	}
+	var out []string
+	for _, f := range files {
+		ok := false
+		for _, a := range allowed {
+			if f == a || strings.HasPrefix(f, a+"/") {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// diffStat summarises tracked changes against HEAD plus untracked new files,
+// which plain `git diff --stat` would silently omit.
+func diffStat(worktree string) string {
+	var lines []string
+	if p := git(worktree, 60*time.Second, "diff", "--stat", "HEAD"); strings.TrimSpace(p.stdout) != "" {
+		lines = append(lines, strings.TrimSpace(p.stdout))
+	}
+	for _, e := range changedEntries(worktree) {
+		if e.code != "??" {
+			continue
+		}
+		lines = append(lines, untrackedStatLine(worktree, e.path))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func untrackedStatLine(worktree, path string) string {
+	data, err := os.ReadFile(filepath.Join(worktree, filepath.FromSlash(path)))
+	if err != nil {
+		return fmt.Sprintf(" %s | new file", path)
+	}
+	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		return fmt.Sprintf(" %s | Bin %d bytes (new file)", path, len(data))
+	}
+	n := bytes.Count(data, []byte("\n"))
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		n++
+	}
+	plus := strings.Repeat("+", min(n, 40))
+	return fmt.Sprintf(" %s | %d %s (new file)", path, n, plus)
+}
+
+type enqueueOptions struct {
+	project, taskFile, title, prompt, agent, model, effort string
+	accept                                                 []string
+	dryRun                                                 bool
+}
+
+func cmdEnqueue(o enqueueOptions) int {
+	project := absPath(o.project)
+	ensureProjectDirs(project)
+	var raw jsonMap
+	if o.taskFile != "" {
+		parsed, ok := readJSON(expandPath(o.taskFile), nil).(jsonMap)
+		if !ok {
+			fmt.Println("任务文件不是有效 JSON。")
+			return 2
+		}
+		raw = parsed
+	} else {
+		raw = jsonMap{"dry_run": o.dryRun, "acceptance_commands": stringsToAny(o.accept)}
+		for k, v := range map[string]string{
+			"title": o.title, "prompt": o.prompt, "agent": o.agent,
+			"model": o.model, "effort": o.effort,
+		} {
+			if v != "" {
+				raw[k] = v
+			}
+		}
+	}
+	task, err := normalizeTask(raw, project)
+	if err != nil {
+		fmt.Println(err)
+		return 2
+	}
+	task["created_at"] = now()
+	path := filepath.Join(dirsFor(project).queue, task["id"].(string)+".json")
+	if err := writeJSON(path, task); err != nil {
+		fmt.Println(err)
+		return 1
+	}
+	registerProject(project)
+	fmt.Printf("任务已入队：%s（%s / %s / %s）\n", task["id"], task["agent"], task["model"], task["effort"])
+	fmt.Println(path)
+	return 0
+}
+
+func buildPrompt(task jsonMap) string {
+	parts := []string{
+		"你是 MuserQuest 的执行 Worker。只完成下面任务，不要扩大范围。",
+		"任务：" + getString(task, "title", ""),
+		"要求：\n" + getString(task, "prompt", ""),
+	}
+	if allowed, _ := toStringSlice(task["allowed_paths"]); len(allowed) > 0 {
+		parts = append(parts, "允许修改范围：\n- "+strings.Join(allowed, "\n- "))
+	}
+	if forbidden, _ := toStringSlice(task["forbidden"]); len(forbidden) > 0 {
+		parts = append(parts, "禁止事项：\n- "+strings.Join(forbidden, "\n- "))
+	}
+	if acceptance, _ := toStringSlice(task["acceptance_commands"]); len(acceptance) > 0 {
+		parts = append(parts, "验收命令（Bridge 会再次运行）：\n- "+strings.Join(acceptance, "\n- "))
+	}
+	parts = append(parts, "完成后简要说明：改了什么、测试结果、未验证项和风险。不要提交密钥，不要改 main 分支。")
+	return strings.Join(parts, "\n\n")
+}
+
+type acceptanceResult struct {
+	Command    string `json:"command"`
+	ExitCode   int    `json:"exit_code"`
+	OutputTail string `json:"output_tail"`
+}
+
+type taskResult struct {
+	ID              string             `json:"id"`
+	Title           string             `json:"title"`
+	Agent           string             `json:"agent"`
+	Model           string             `json:"model"`
+	Effort          string             `json:"effort"`
+	Branch          string             `json:"branch"`
+	Worktree        string             `json:"worktree"`
+	StartedAt       string             `json:"started_at"`
+	Status          string             `json:"status"`
+	Acceptance      []acceptanceResult `json:"acceptance"`
+	ChangedFiles    []string           `json:"changed_files"`
+	DiffStat        string             `json:"diff_stat"`
+	Log             string             `json:"log"`
+	AgentExitCode   *int               `json:"agent_exit_code,omitempty"`
+	AgentOutput     *string            `json:"agent_output,omitempty"`
+	ScopeViolations *[]string          `json:"scope_violations,omitempty"`
+	Error           string             `json:"error,omitempty"`
+	FinishedAt      string             `json:"finished_at"`
+}
+
+func tail(s string, n int) string {
+	r := []rune(s)
+	if len(r) > n {
+		return string(r[len(r)-n:])
+	}
+	return s
+}
+
+func executeTask(project, claimed string) taskResult {
+	dirs := ensureProjectDirs(project)
+	cfg := loadProjectConfigRaw(project)
+	raw, _ := readJSON(claimed, jsonMap{}).(jsonMap)
+	task, err := normalizeTask(raw, project)
+	started := now()
+	if err != nil {
+		// Keep a structured failure result even for a malformed task file.
+		id := strings.TrimSuffix(filepath.Base(claimed), ".json")
+		result := taskResult{
+			ID: id, Status: "failed", StartedAt: started, FinishedAt: now(),
+			Acceptance: []acceptanceResult{}, ChangedFiles: []string{},
+			Log: filepath.Join(dirs.logs, id+".log"), Error: err.Error(),
+		}
+		_ = os.WriteFile(result.Log, []byte("ERROR: "+err.Error()), 0o644)
+		_ = writeJSON(filepath.Join(dirs.results, id+".json"), result)
+		_ = os.Remove(claimed)
+		return result
+	}
+	branch := fmt.Sprintf("muserquest/%s-%s", task["id"], slugify(getString(task, "title", "task")))
+	worktree := filepath.Join(dirs.worktrees, task["id"].(string))
+	logPath := filepath.Join(dirs.logs, task["id"].(string)+".log")
+	result := taskResult{
+		ID: task["id"].(string), Title: getString(task, "title", ""),
+		Agent: task["agent"].(string), Model: task["model"].(string),
+		Effort: task["effort"].(string), Branch: branch, Worktree: worktree,
+		StartedAt: started, Status: "failed", Acceptance: []acceptanceResult{},
+		ChangedFiles: []string{}, Log: logPath,
+	}
+	logLines := []string{fmt.Sprintf("[%s] task %s %s", started, task["id"], task["title"])}
+	timeoutSec, _ := toInt(task["timeout_seconds"])
+	timeout := time.Duration(timeoutSec) * time.Second
+
+	runErr := func() error {
+		if !fileExists(filepath.Join(project, ".git")) {
+			return errors.New("项目不是 Git 仓库，无法创建隔离 worktree")
+		}
+		if fileExists(worktree) {
+			return fmt.Errorf("worktree 已存在：%s", worktree)
+		}
+		base := getString(cfg, "base_branch", "main")
+		p := git(project, 120*time.Second, "worktree", "add", "-b", branch, worktree, base)
+		if p.code != 0 {
+			return errors.New("创建 worktree 失败：" + strings.TrimSpace(firstNonEmpty(p.stderr, p.stdout)))
+		}
+		if dry, _ := task["dry_run"].(bool); dry {
+			out := "dry_run: 未调用 Agent"
+			result.AgentOutput = &out
+			logLines = append(logLines, "dry_run: skipped agent")
+		} else {
+			template, ok := agentCommand(cfg, task["agent"].(string))
+			if !ok {
+				return fmt.Errorf("未找到 %s CLI，请先运行 muserquest setup / doctor", task["agent"])
+			}
+			prompt := buildPrompt(task)
+			cmd := make([]string, len(template))
+			promptInArg := false
+			for i, part := range template {
+				if strings.Contains(part, "{prompt}") {
+					promptInArg = true
+				}
+				part = strings.ReplaceAll(part, "{model}", task["model"].(string))
+				part = strings.ReplaceAll(part, "{effort}", task["effort"].(string))
+				part = strings.ReplaceAll(part, "{prompt}", prompt)
+				cmd[i] = part
+			}
+			// PATH first, then desktop-bundled binary (codex/claude).
+			// Argv execution keeps paths with spaces safe.
+			exe, source, found := detectWorkerBinary(task["agent"].(string), cmd[0])
+			if !found {
+				return fmt.Errorf("未找到 %s（CLI 或桌面端内置均未检测到），请先运行 muserquest setup / doctor", task["agent"])
+			}
+			cmd[0] = exe
+			// Log the template, not the substituted prompt.
+			logLines = append(logLines, "command: "+strings.Join(template, " "))
+			logLines = append(logLines, fmt.Sprintf("worker binary: %s (%s)", exe, source))
+			stdin := prompt
+			if promptInArg {
+				stdin = ""
+			}
+			p := runCmd(timeout, worktree, stdin, cmd[0], cmd[1:]...)
+			code := p.code
+			result.AgentExitCode = &code
+			out := tail(p.stdout, 20000)
+			result.AgentOutput = &out
+			logLines = append(logLines, p.stdout, p.stderr)
+			if p.err == context.DeadlineExceeded {
+				return context.DeadlineExceeded
+			}
+			if p.code != 0 {
+				return fmt.Errorf("Agent 退出码 %d", p.code)
+			}
+		}
+		allowed, _ := toStringSlice(task["allowed_paths"])
+		violations := scopeViolations(changedFiles(worktree), allowed)
+		if violations == nil {
+			violations = []string{}
+		}
+		result.ScopeViolations = &violations
+		if len(violations) > 0 {
+			result.ChangedFiles = orEmpty(changedFiles(worktree))
+			result.DiffStat = diffStat(worktree)
+			result.Status = "scope_violation"
+			result.Error = "改动超出 allowed_paths：" + strings.Join(violations, ", ")
+			logLines = append(logLines, "ERROR: "+result.Error)
+			return errScopeViolation
+		}
+		allOK := true
+		acceptance, _ := toStringSlice(task["acceptance_commands"])
+		for _, command := range acceptance {
+			p := runShell(timeout, worktree, command)
+			if p.code != 0 {
+				allOK = false
+			}
+			result.Acceptance = append(result.Acceptance, acceptanceResult{
+				Command: command, ExitCode: p.code,
+				OutputTail: tail(p.stdout+p.stderr, 8000),
+			})
+			logLines = append(logLines, fmt.Sprintf("$ %s\n%s%s", command, p.stdout, p.stderr))
+			if p.err == context.DeadlineExceeded {
+				return context.DeadlineExceeded
+			}
+		}
+		result.ChangedFiles = orEmpty(changedFiles(worktree))
+		result.DiffStat = diffStat(worktree)
+		if allOK {
+			result.Status = "needs_review"
+		} else {
+			result.Status = "acceptance_failed"
+		}
+		return nil
+	}()
+
+	switch {
+	case runErr == nil || errors.Is(runErr, errScopeViolation):
+		// status/error already recorded; worktree kept for review
+	case errors.Is(runErr, context.DeadlineExceeded):
+		result.Error = "任务超时"
+		logLines = append(logLines, "ERROR: timeout")
+	default:
+		result.Error = runErr.Error()
+		logLines = append(logLines, "ERROR: "+runErr.Error())
+	}
+	result.FinishedAt = now()
+	_ = os.WriteFile(logPath, []byte(strings.Join(logLines, "\n")), 0o644)
+	_ = writeJSON(filepath.Join(dirs.results, task["id"].(string)+".json"), result)
+	_ = os.Remove(claimed)
+	return result
+}
+
+var errScopeViolation = errors.New("scope violation")
+
+func orEmpty(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
+}
+
+func claimNext(project string) string {
+	dirs := ensureProjectDirs(project)
+	queued, _ := filepath.Glob(filepath.Join(dirs.queue, "*.json"))
+	sort.Strings(queued)
+	for _, q := range queued {
+		claimed := filepath.Join(dirs.running, filepath.Base(q))
+		// Hard link is atomic and never overwrites a running task.
+		if err := os.Link(q, claimed); err != nil {
+			continue
+		}
+		_ = os.Remove(q)
+		return claimed
+	}
+	return ""
+}
+
+func cmdRunOnce(project string) int {
+	project = absPath(project)
+	claimed := claimNext(project)
+	if claimed == "" {
+		fmt.Println("队列为空。")
+		return 0
+	}
+	result := executeTask(project, claimed)
+	data, _ := marshalJSON(result)
+	fmt.Print(string(data))
+	if result.Status == "needs_review" {
+		return 0
+	}
+	return 1
+}
+
+func cmdDaemon() int {
+	cfg := loadGlobalConfig()
+	maxWorkers, ok := toInt(cfg["max_workers"])
+	if !ok || maxWorkers < 1 {
+		maxWorkers = 1
+	}
+	poll := 3.0
+	switch v := cfg["poll_seconds"].(type) {
+	case float64:
+		if v > 0 {
+			poll = v
+		}
+	case int:
+		if v > 0 {
+			poll = float64(v)
+		}
+	}
+	fmt.Printf("MuserQuest Bridge 已启动；最大并行 %v；Ctrl+C 停止。\n", cfg["max_workers"])
+	sem := make(chan struct{}, maxWorkers)
+	var wg sync.WaitGroup
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt)
+	ticker := time.NewTicker(time.Duration(poll * float64(time.Second)))
+	defer ticker.Stop()
+	for {
+		for _, raw := range loadProjects() {
+			project := expandPath(raw)
+			if !fileExists(project) {
+				continue
+			}
+			// Only claim a task when a worker slot is actually free, so
+			// queued work stays queued instead of piling up in goroutines.
+			for {
+				select {
+				case sem <- struct{}{}:
+				default:
+					goto nextProject
+				}
+				claimed := claimNext(project)
+				if claimed == "" {
+					<-sem
+					goto nextProject
+				}
+				wg.Add(1)
+				go func(project, claimed string) {
+					defer wg.Done()
+					defer func() { <-sem }()
+					result := executeTask(project, claimed)
+					fmt.Printf("[%s] %s -> %s\n", now(), result.ID, result.Status)
+				}(project, claimed)
+			}
+		nextProject:
+		}
+		select {
+		case <-stop:
+			fmt.Println("Bridge 已停止。")
+			return 0
+		case <-ticker.C:
+		}
+	}
+}
+
+func cmdStatus(project string) int {
+	project = absPath(project)
+	dirs := ensureProjectDirs(project)
+	fmt.Printf("项目：%s\n", project)
+	for _, item := range []struct{ key, dir string }{
+		{"queue", dirs.queue}, {"running", dirs.running}, {"results", dirs.results},
+	} {
+		files, _ := filepath.Glob(filepath.Join(item.dir, "*.json"))
+		sort.Strings(files)
+		fmt.Printf("%s: %d\n", item.key, len(files))
+		start := max(0, len(files)-10)
+		for _, f := range files[start:] {
+			data, _ := readJSON(f, jsonMap{}).(jsonMap)
+			id := getString(data, "id", strings.TrimSuffix(filepath.Base(f), ".json"))
+			fmt.Printf("  - %s %s %s\n", id, getString(data, "status", ""), getString(data, "title", ""))
+		}
+	}
+	return 0
+}
+
+// ---- service ----
+
+func systemdQuote(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `"`, `\"`)
+	s = strings.ReplaceAll(s, "%", "%%")
+	return `"` + s + `"`
+}
+
+func launchdPlist(exe, home string) string {
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>quest.muser.bridge</string>
+  <key>ProgramArguments</key><array><string>%s</string><string>bridge</string><string>daemon</string></array>
+  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>%s</string>
+  <key>StandardErrorPath</key><string>%s</string>
+</dict></plist>
+`, html.EscapeString(exe),
+		html.EscapeString(filepath.Join(home, "logs", "bridge.out.log")),
+		html.EscapeString(filepath.Join(home, "logs", "bridge.err.log")))
+}
+
+func systemdUnit(exe string) string {
+	return fmt.Sprintf(`[Unit]
+Description=MuserQuest Bridge
+After=network.target
+
+[Service]
+ExecStart=%s bridge daemon
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+`, systemdQuote(exe))
+}
+
+func cmdService(action string) int {
+	exe, _ := os.Executable()
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	home, _ := os.UserHomeDir()
+	if action == "status" {
+		fmt.Printf("平台：%s\n", platformName())
+		fmt.Println("Bridge 命令：muserquest bridge daemon")
+		switch runtime.GOOS {
+		case "darwin":
+			fmt.Println("服务文件：~/Library/LaunchAgents/quest.muser.bridge.plist")
+		case "linux":
+			fmt.Println("服务文件：~/.config/systemd/user/muserquest-bridge.service")
+		case "windows":
+			fmt.Println("计划任务：MuserQuestBridge")
+		}
+		return 0
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		plist := filepath.Join(home, "Library", "LaunchAgents", "quest.muser.bridge.plist")
+		if action == "uninstall" {
+			runCmd(30*time.Second, "", "", "launchctl", "unload", plist)
+			_ = os.Remove(plist)
+			fmt.Println("已卸载 macOS Bridge 服务。")
+			return 0
+		}
+		_ = os.MkdirAll(filepath.Dir(plist), 0o755)
+		_ = os.MkdirAll(filepath.Join(homeDir(), "logs"), 0o755)
+		if err := os.WriteFile(plist, []byte(launchdPlist(exe, homeDir())), 0o644); err != nil {
+			fmt.Println(err)
+			return 1
+		}
+		runCmd(30*time.Second, "", "", "launchctl", "unload", plist)
+		p := runCmd(30*time.Second, "", "", "launchctl", "load", plist)
+		if p.code == 0 {
+			fmt.Println("Bridge 已设置为 macOS 登录后自动运行。")
+		} else {
+			fmt.Println(firstNonEmpty(p.stderr, p.stdout))
+		}
+		return p.code
+	case "linux":
+		unit := filepath.Join(home, ".config", "systemd", "user", "muserquest-bridge.service")
+		if action == "uninstall" {
+			runCmd(30*time.Second, "", "", "systemctl", "--user", "disable", "--now", "muserquest-bridge.service")
+			_ = os.Remove(unit)
+			runCmd(30*time.Second, "", "", "systemctl", "--user", "daemon-reload")
+			fmt.Println("已卸载 Linux Bridge 服务。")
+			return 0
+		}
+		_ = os.MkdirAll(filepath.Dir(unit), 0o755)
+		if err := os.WriteFile(unit, []byte(systemdUnit(exe)), 0o644); err != nil {
+			fmt.Println(err)
+			return 1
+		}
+		p1 := runCmd(30*time.Second, "", "", "systemctl", "--user", "daemon-reload")
+		p2 := runCmd(30*time.Second, "", "", "systemctl", "--user", "enable", "--now", "muserquest-bridge.service")
+		if p1.code == 0 && p2.code == 0 {
+			fmt.Println("Bridge 已设置为 Linux 用户服务并启动。")
+			return 0
+		}
+		fmt.Println("systemd 用户服务不可用；可手动运行：muserquest bridge daemon")
+		fmt.Println(strings.TrimSpace(firstNonEmpty(p2.stderr, p2.stdout)))
+		return 1
+	case "windows":
+		if action == "uninstall" {
+			p := runCmd(30*time.Second, "", "", "schtasks", "/Delete", "/TN", "MuserQuestBridge", "/F")
+			if p.code == 0 {
+				fmt.Println("已卸载 Windows Bridge 计划任务。")
+			} else {
+				fmt.Println(firstNonEmpty(p.stderr, p.stdout))
+			}
+			return p.code
+		}
+		command := fmt.Sprintf(`"%s" bridge daemon`, exe)
+		p := runCmd(30*time.Second, "", "", "schtasks", "/Create", "/TN", "MuserQuestBridge",
+			"/TR", command, "/SC", "ONLOGON", "/F")
+		if p.code == 0 {
+			fmt.Println("Bridge 已设置为 Windows 登录后自动运行。")
+		} else {
+			fmt.Println(firstNonEmpty(p.stderr, p.stdout))
+		}
+		return p.code
+	}
+	fmt.Printf("暂不支持在 %s 自动安装服务；可手动运行：muserquest bridge daemon\n", platformName())
+	return 1
+}
+
+// ---- CLI parsing ----
+
+const mainHelp = `usage: muserquest [-h] [--version]
+                  {setup,doctor,init,enqueue,run-once,bridge,service,status}
+                  ...
+
+MuserQuest Bridge
+
+positional arguments:
+  {setup,doctor,init,enqueue,run-once,bridge,service,status}
+    setup               选择 Agent 并检查依赖
+    doctor              检查 Git 与所选 Worker
+    init                指定/创建本地项目目录并导入 MuserQuest
+    enqueue             添加任务到队列
+    run-once            执行队列中的一个任务
+    bridge              Bridge 守护进程
+    service             安装/卸载 Bridge 后台服务（macOS/Linux/Windows）
+    status              查看项目队列和结果
+
+options:
+  -h, --help            show this help message and exit
+  --version             show program's version number and exit
+`
+
+var subHelp = map[string]string{
+	"setup": `usage: muserquest setup [-h] [--agent <worker>] [--max-workers MAX_WORKERS]
+
+options:
+  -h, --help            show this help message and exit
+  --agent <worker>
+  --max-workers MAX_WORKERS
+`,
+	"doctor": `usage: muserquest doctor [-h] [--agent <worker>]
+
+options:
+  -h, --help            show this help message and exit
+  --agent <worker>
+`,
+	"init": `usage: muserquest init [-h] [--name NAME] [--agent <worker>]
+                       [--base-branch BASE_BRANCH] [--no-git]
+                       path
+
+positional arguments:
+  path
+
+options:
+  -h, --help            show this help message and exit
+  --name NAME
+  --agent <worker>      codex/claude/gemini/opencode 或自定义 CLI
+  --base-branch BASE_BRANCH
+  --no-git
+`,
+	"enqueue": `usage: muserquest enqueue [-h] [--task-file TASK_FILE] [--title TITLE]
+                          [--prompt PROMPT] [--agent <worker>]
+                          [--model MODEL]
+                          [--effort {low,medium,high,xhigh,max}]
+                          [--accept ACCEPT] [--dry-run]
+                          project
+
+positional arguments:
+  project
+
+options:
+  -h, --help            show this help message and exit
+  --task-file TASK_FILE
+  --title TITLE
+  --prompt PROMPT
+  --agent <worker>
+  --model MODEL
+  --effort {low,medium,high,xhigh,max}
+  --accept ACCEPT       验收命令，可重复
+  --dry-run
+`,
+	"run-once": `usage: muserquest run-once [-h] project
+
+positional arguments:
+  project
+
+options:
+  -h, --help            show this help message and exit
+`,
+	"bridge": `usage: muserquest bridge [-h] {daemon} ...
+
+positional arguments:
+  {daemon}
+    daemon    持续监听已注册项目
+
+options:
+  -h, --help  show this help message and exit
+`,
+	"service": `usage: muserquest service [-h] {install,uninstall,status}
+
+positional arguments:
+  {install,uninstall,status}
+
+options:
+  -h, --help            show this help message and exit
+`,
+	"status": `usage: muserquest status [-h] project
+
+positional arguments:
+  project
+
+options:
+  -h, --help            show this help message and exit
+`,
+}
+
+type flagSpec struct {
+	kind    string // "bool", "string", "repeat"
+	choices []string
+}
+
+type parsedArgs struct {
+	flags      map[string]string
+	repeats    map[string][]string
+	bools      map[string]bool
+	positional []string
+}
+
+func parseFlags(args []string, specs map[string]flagSpec) (*parsedArgs, error) {
+	p := &parsedArgs{flags: map[string]string{}, repeats: map[string][]string{}, bools: map[string]bool{}}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			p.positional = append(p.positional, args[i+1:]...)
+			break
+		}
+		if !strings.HasPrefix(arg, "--") {
+			p.positional = append(p.positional, arg)
+			continue
+		}
+		name, value, hasValue := strings.Cut(arg[2:], "=")
+		spec, ok := specs[name]
+		if !ok {
+			return nil, fmt.Errorf("未知参数：--%s", name)
+		}
+		if spec.kind == "bool" {
+			p.bools[name] = true
+			continue
+		}
+		if !hasValue {
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("参数 --%s 需要一个值", name)
+			}
+			i++
+			value = args[i]
+		}
+		if len(spec.choices) > 0 {
+			valid := false
+			for _, c := range spec.choices {
+				if value == c {
+					valid = true
+				}
+			}
+			if !valid {
+				return nil, fmt.Errorf("参数 --%s 只能是 %s", name, strings.Join(spec.choices, "/"))
+			}
+		}
+		if spec.kind == "repeat" {
+			p.repeats[name] = append(p.repeats[name], value)
+		} else {
+			p.flags[name] = value
+		}
+	}
+	return p, nil
+}
+
+func hasHelp(args []string) bool {
+	for _, a := range args {
+		if a == "-h" || a == "--help" {
+			return true
+		}
+	}
+	return false
+}
+
+func run(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprint(os.Stderr, mainHelp)
+		return 2
+	}
+	switch args[0] {
+	case "-h", "--help":
+		fmt.Print(mainHelp)
+		return 0
+	case "--version":
+		fmt.Println(version)
+		return 0
+	}
+	cmd, rest := args[0], args[1:]
+	help, known := subHelp[cmd]
+	if !known {
+		fmt.Fprintf(os.Stderr, "未知命令：%s\n%s", cmd, mainHelp)
+		return 2
+	}
+	if hasHelp(rest) {
+		fmt.Print(help)
+		return 0
+	}
+	fail := func(err error) int {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	// Worker names are validated against the registry + user config,
+	// so custom workers work without recompiling.
+	agentChoice := flagSpec{kind: "string"}
+
+	switch cmd {
+	case "setup":
+		p, err := parseFlags(rest, map[string]flagSpec{
+			"agent": agentChoice, "max-workers": {kind: "string"},
+		})
+		if err != nil {
+			return fail(err)
+		}
+		maxWorkers := 2
+		if v, ok := p.flags["max-workers"]; ok {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return fail(fmt.Errorf("--max-workers 必须是整数"))
+			}
+			maxWorkers = n
+		}
+		return cmdSetup(p.flags["agent"], maxWorkers)
+	case "doctor":
+		p, err := parseFlags(rest, map[string]flagSpec{"agent": agentChoice})
+		if err != nil {
+			return fail(err)
+		}
+		return printDoctor(p.flags["agent"])
+	case "init":
+		p, err := parseFlags(rest, map[string]flagSpec{
+			"name": {kind: "string"}, "agent": agentChoice,
+			"base-branch": {kind: "string"}, "no-git": {kind: "bool"},
+		})
+		if err != nil {
+			return fail(err)
+		}
+		if len(p.positional) != 1 {
+			return fail(fmt.Errorf("init 需要一个项目路径"))
+		}
+		o := initOptions{
+			path: p.positional[0], name: p.flags["name"], agent: p.flags["agent"],
+			baseBranch: "main", noGit: p.bools["no-git"],
+		}
+		if v, ok := p.flags["base-branch"]; ok {
+			o.baseBranch = v
+		}
+		return cmdInit(o)
+	case "enqueue":
+		p, err := parseFlags(rest, map[string]flagSpec{
+			"task-file": {kind: "string"}, "title": {kind: "string"},
+			"prompt": {kind: "string"}, "agent": agentChoice,
+			"model":  {kind: "string"},
+			"effort": {kind: "string", choices: []string{"low", "medium", "high", "xhigh", "max"}},
+			"accept": {kind: "repeat"}, "dry-run": {kind: "bool"},
+		})
+		if err != nil {
+			return fail(err)
+		}
+		if len(p.positional) != 1 {
+			return fail(fmt.Errorf("enqueue 需要一个项目路径"))
+		}
+		return cmdEnqueue(enqueueOptions{
+			project: p.positional[0], taskFile: p.flags["task-file"],
+			title: p.flags["title"], prompt: p.flags["prompt"],
+			agent: p.flags["agent"], model: p.flags["model"],
+			effort: p.flags["effort"], accept: p.repeats["accept"],
+			dryRun: p.bools["dry-run"],
+		})
+	case "run-once":
+		p, err := parseFlags(rest, map[string]flagSpec{})
+		if err != nil {
+			return fail(err)
+		}
+		if len(p.positional) != 1 {
+			return fail(fmt.Errorf("run-once 需要一个项目路径"))
+		}
+		return cmdRunOnce(p.positional[0])
+	case "bridge":
+		if len(rest) == 1 && rest[0] == "daemon" {
+			return cmdDaemon()
+		}
+		fmt.Fprint(os.Stderr, subHelp["bridge"])
+		return 2
+	case "service":
+		if len(rest) == 1 {
+			switch rest[0] {
+			case "install", "uninstall", "status":
+				return cmdService(rest[0])
+			}
+		}
+		fmt.Fprint(os.Stderr, subHelp["service"])
+		return 2
+	case "status":
+		p, err := parseFlags(rest, map[string]flagSpec{})
+		if err != nil {
+			return fail(err)
+		}
+		if len(p.positional) != 1 {
+			return fail(fmt.Errorf("status 需要一个项目路径"))
+		}
+		return cmdStatus(p.positional[0])
+	}
+	return 2
+}
+
+func main() {
+	// Keep stdout usable when piped on Windows consoles etc.
+	_ = io.Discard
+	os.Exit(run(os.Args[1:]))
+}

@@ -1,0 +1,703 @@
+# MuserQuest 使用教程
+
+官网：[Muser.Quest](https://muser.quest)
+
+> MuserQuest 是一套跨平台智能体协作工作流，支持 **Windows、Linux、macOS**。
+>
+> 核心理念：用户只和 MuserQuest交谈；MuserQuest 负责可行性、需求、UI/UX、计划、任务拆分、模型路由和审查；用户自选的 CLI 型 Worker（Codex / Claude / Gemini / OpenCode，桌面端内置二进制自动检测），在独立 Git 分支和 worktree 中完成任务。
+
+---
+
+## 1. MuserQuest 解决什么问题
+
+传统使用多个 Agent 时，用户经常要在不同工具之间来回切换，重复说明背景、复制日志、判断模型档位，还要担心多个 Agent 同时修改同一批文件。
+
+MuserQuest 把流程固定为：
+
+```text
+用户提出需求
+  -> MuserQuest 可行性分析
+  -> MuserQuest 需求分析
+  -> MuserQuest UI/UX 分析
+  -> MuserQuest 开发计划与开发日志
+  -> MuserQuest 拆分任务并评估复杂度
+  -> 按模型档位分配给所选 Worker
+  -> Worker 在独立 worktree 并行开发
+  -> 每个任务提交回 MuserQuest 审查
+  -> 审查通过后合并与验收
+```
+
+你不需要向 Worker 重复解释项目背景。MuserQuest 会把每个任务压缩成清晰的任务包，Worker 只执行被分配的范围。
+
+---
+
+## 2. 系统架构
+
+```text
+┌──────────────┐
+│     用户      │
+└──────┬───────┘
+       │ 只和 MuserQuest 交谈
+┌──────▼───────┐
+│ MuserQuest │  可行性 / 需求 / UI/UX / 计划 / 派工 / 审查
+└──────┬───────┘
+       │ 任务 JSON
+┌──────▼───────────────┐
+│ MuserQuest Bridge       │  队列 / 并发限制 / worktree / 日志 / 结果
+└──────┬───────────────┘
+       │
+┌──────▼───────┐   ┌──────────────┐
+│  CLI Worker  │   │  API Worker  │
+└──────────────┘   └──────────────┘
+```
+
+### 2.1 MuserQuest
+
+MuserQuest 负责：
+
+- 判断项目是否可做、是否有合规或平台风险
+- 写可行性、需求、UI/UX、开发计划和开发日志
+- 把大任务拆成可独立验收的小任务
+- 按复杂度选择 Agent、模型和推理档位
+- 生成任务包并派工
+- 审查 Worker 的 diff、测试结果和风险
+- 按 P1 / P2 / P3 分级，未清零 P1 不合并
+
+### 2.2 Worker：用户自选
+
+Worker 只负责执行单个任务：
+
+- 在独立 Git worktree 中修改代码
+- 运行测试和构建
+- 输出修改说明、测试结果、未验证项和风险
+- 不自行扩大范围，不直接修改 `main`
+
+### 2.3 MuserQuest Bridge
+
+Bridge 是本地桥接程序，负责：
+
+- 监听已注册项目的 `.muserquest/queue/`
+- 原子认领任务，避免重复执行
+- 限制并行 Worker 数量，默认最多 2 个
+- 为每个任务创建 `muserquest/<task-id>-<name>` 分支和独立 worktree
+- 按任务指定的 Worker、模型和推理档位启动 CLI Worker（桌面端内置二进制自动检测）
+- 运行验收命令
+- 把结果写入 `.muserquest/results/`，日志写入 `.muserquest/logs/`
+
+---
+
+## 3. 支持平台与依赖
+
+### 3.1 支持平台
+
+| 平台 | 安装方式 | Bridge 后台服务 |
+|---|---|---|
+| macOS | 官网一键脚本 `curl -fsSL https://muser.quest/install.sh \| sh` | launchd |
+| Linux | 官网一键脚本 `curl -fsSL https://muser.quest/install.sh \| sh` | systemd user service |
+| Windows | 官网一键脚本 `irm https://muser.quest/install.ps1 \| iex`（PowerShell） | Task Scheduler 计划任务 |
+
+### 3.2 必需依赖
+
+MuserQuest 本身是单文件程序，**不需要预装 Go、Python 或其他运行时**，用官网一键安装脚本一条命令即可，脚本会自动识别平台、下载对应二进制并校验 SHA256。
+
+- Git（唯一必需的外部依赖，worktree 隔离靠它；未安装时安装脚本会给出官方安装引导）
+- 一个执行 Worker（见第 5 章选择表）：CLI 型，Codex/Claude 装桌面端即可，其余安装并登录对应 CLI
+
+纯本地运行：项目状态是本地 JSON + Git，不需要任何代码托管账号。
+
+### 3.3 可选依赖
+
+- Codex/Claude 桌面端：装了即可作为 Worker 使用（自动检测内置二进制），也适合手动查看和交互
+
+> 安全提醒：不要把密码、Token 发到聊天、任务文件、日志或 Git 仓库。只使用官方登录和授权流程。
+
+---
+
+## 4. 安装 MuserQuest
+
+官网一键安装脚本是首选路径：一条命令完成下载、SHA256 校验和安装，不需要 Go 或 Python 环境。
+
+### 4.1 macOS
+
+打开“终端”运行：
+
+```bash
+curl -fsSL https://muser.quest/install.sh | sh
+```
+
+选择 Codex 并启用后台 Bridge：
+
+```bash
+curl -fsSL https://muser.quest/install.sh | sh -s -- --agent codex --daemon
+```
+
+选择 Claude：
+
+```bash
+curl -fsSL https://muser.quest/install.sh | sh -s -- --agent claude --daemon
+```
+
+### 4.2 Linux
+
+打开终端运行：
+
+```bash
+curl -fsSL https://muser.quest/install.sh | sh -s -- --agent codex --daemon
+```
+
+如果系统没有 systemd 用户服务，安装脚本会提示手动运行：
+
+```bash
+muserquest bridge daemon
+```
+
+### 4.3 Windows
+
+打开 PowerShell 运行：
+
+```powershell
+irm https://muser.quest/install.ps1 | iex
+```
+
+选择 Codex 并启用后台 Bridge（`iex` 不能传参，用环境变量）：
+
+```powershell
+$env:MUSERQUEST_AGENT = "codex"; $env:MUSERQUEST_DAEMON = "1"
+irm https://muser.quest/install.ps1 | iex
+```
+
+选择 Claude：
+
+```powershell
+$env:MUSERQUEST_AGENT = "claude"; $env:MUSERQUEST_DAEMON = "1"
+irm https://muser.quest/install.ps1 | iex
+```
+
+### 4.4 开发者路径：从源码构建
+
+需要 Go 环境，适合想改代码或审计构建的开发者：
+
+```bash
+git clone <仓库地址> muserquest
+cd muserquest
+go build -o muserquest .
+```
+
+### 4.5 检查环境
+
+安装后运行：
+
+```bash
+muserquest doctor
+```
+
+正常输出类似：
+
+```text
+MuserQuest 环境检查（https://muser.quest）
+操作系统：macOS arm64 / MuserQuest 0.4.0
+默认执行 Worker：codex
+✓ Git：git version ...
+可用 Worker（muserquest setup --agent <名称> 选择）：
+  ✓ codex     Codex CLI        CLI：codex-cli ... ← 当前默认
+  ✓ claude    Claude CLI       桌面端内置：...（/Applications/Claude.app/...）
+  ○ gemini    Gemini CLI       未安装
+  ○ opencode  OpenCode         未安装
+Bridge：可用
+```
+
+如果命令找不到，安装脚本已经打印了可直接复制的 PATH 修复命令，照着运行即可。也可以先用完整路径验证：
+
+- macOS / Linux：`~/.local/bin/muserquest doctor`
+- Windows：`& "$HOME\.local\bin\muserquest.exe" doctor`
+
+---
+
+## 5. 选择执行 Worker
+
+Worker 只支持 CLI 型，用户自己选，只需 Git + 所选 Worker。API 型模型不能执行 shell、不能自己改文件，对编码任务作用有限，故不提供；想用 DeepSeek/GLM/Kimi/Qwen 模型，通过 OpenCode 接入即可，Gemini 用 Gemini CLI。
+
+| Worker | 需要什么 | 适合场景 |
+|---|---|---|
+| `codex` | Codex / ChatGPT 桌面端或 Codex CLI，并登录 | 自动派工、档位路由 |
+| `claude` | Claude 桌面端或 Claude CLI，并登录 | 已有 Claude 订阅 |
+| `gemini` | 安装 Gemini CLI 并登录 | 已有 Gemini 账号 |
+| `opencode` | 安装 OpenCode 并配置供应商 | 一个入口接 DeepSeek/GLM/Kimi/Qwen 等多家模型 |
+| 自定义 | config 中 `agent_commands` | 自有编码 Agent CLI |
+
+CLI 型 Worker 自带文件工具，在 worktree 里直接改代码并跑测试。
+
+选择或更换默认 Worker：
+
+```bash
+muserquest setup            # 交互选择，列出全部 CLI 型 Worker
+muserquest setup --agent opencode
+muserquest doctor           # 查看每个 Worker 是否就绪及来源
+```
+
+### 5.1 桌面端也算支持（Codex / Claude）
+
+装了 Codex/ChatGPT 桌面端或 Claude 桌面端的用户，无需再装 CLI：桌面端包内带 CLI 二进制，只是没放进 PATH，MuserQuest 会自动检测。检测顺序：PATH 中的 CLI 优先，其次桌面端内置路径；`muserquest doctor` 会显示每个 Worker 的来源（CLI / 桌面端内置 / 未安装）。
+
+注意：桌面端内部目录布局未公开，可能随版本变化。若 doctor 显示未安装但你装了桌面端，按各厂商官方文档安装 CLI 即可（同一账号/订阅），不要把密码发到聊天里，只走官方登录流程。
+
+### 5.2 自定义 CLI Worker
+
+在项目 `.muserquest/config.json` 的 `agent_commands` 中配置命令模板（`{model}`/`{effort}`/`{prompt}` 占位符，prompt 无占位符时走 stdin），然后 `muserquest setup --agent <名称>`。默认模型名以各 CLI 当前支持为准，可用任务 `--model` 覆盖。
+
+---
+
+## 6. 创建或导入项目
+
+初始化是纯本地的：本地目录 + Git + JSON 状态，不需要任何代码托管账号。
+
+```text
+选择 Worker
+  -> 检测 Git 与所选 Worker
+  -> 指定或创建本地项目目录
+  -> 导入 MuserQuest（模板、队列、配置）
+  -> 开始可行性分析
+```
+
+### 6.1 新建本地项目
+
+macOS / Linux：
+
+```bash
+muserquest init ~/Projects/MyApp --agent codex
+```
+
+Windows PowerShell：
+
+```powershell
+muserquest init "$HOME\Projects\MyApp" --agent codex
+```
+
+`--agent` 换成你选的 Worker（如 `claude`、`gemini`、`opencode`）。
+
+### 6.2 导入已有本地项目
+
+直接把已有目录传给 `init`：
+
+```bash
+muserquest init /path/to/existing-project --agent codex
+```
+
+如果目录已存在且非空，MuserQuest 只补充模板和配置，不覆盖已有文件。
+
+### 6.3 初始化后生成什么
+
+```text
+MyApp/
+├── AGENTS.md
+├── .gitignore
+├── .muserquest/
+│   ├── config.json
+│   ├── queue/
+│   ├── running/
+│   ├── results/
+│   ├── logs/
+│   └── worktrees/
+└── docs/
+    └── muserquest/
+        ├── README.md
+        ├── 01-feasibility.md
+        ├── 02-requirements.md
+        ├── 03-ui-ux.md
+        ├── 04-development-plan.md
+        ├── 05-development-log.md
+        └── 06-review-log.md
+```
+
+运行时目录 `queue/`、`running/`、`results/`、`logs/`、`worktrees/` 默认加入 `.gitignore`，不会提交到仓库。
+
+---
+
+## 7. 使用 MuserQuest 开发项目
+
+### 7.1 向MuserQuest 发起需求
+
+初始化完成后，你只需要对 MuserQuest 说：
+
+```text
+/muserquest 我想开发一个……
+```
+
+MuserQuest 会先做可行性分析，而不是直接派工开发。涉及合规、平台规则、版权、付费绕过、账号安全或线上数据时，MuserQuest 会先给出风险结论；不可做或高风险项目会停在可行性关卡。
+
+### 7.2 标准关卡
+
+| 关卡 | 产物 | 通过条件 |
+|---|---|---|
+| G0 可行性 | `01-feasibility.md` | 技术、合规、成本、风险可接受 |
+| G1 需求 | `02-requirements.md` | 目标、非目标、验收标准明确 |
+| G2 UI/UX | `03-ui-ux.md` | 页面、流程、状态、异常明确 |
+| G3 计划 | `04-development-plan.md` | 里程碑、任务、依赖、回滚明确 |
+| G4 派工 | 任务 JSON | 范围、模型、验收命令明确 |
+| G5 审查 | `06-review-log.md` | P1 清零，测试结果可信 |
+| G6 合并验收 | Git 合并记录 | 编译、测试、真机/线上验证分开记录 |
+
+### 7.3 任务拆分原则
+
+每个任务应满足：
+
+- 只做一件事
+- 文件范围尽量不重叠
+- 有明确验收命令
+- 有禁止事项
+- 能独立审查和回滚
+- 失败时知道如何升级模型或缩小范围
+
+不要把“开发整个 App”作为一个任务派给 Worker。应拆成登录、数据层、页面、接口、测试等独立任务。
+
+---
+
+## 8. 模型路由与 Token 节约
+
+### 8.1 Codex 默认路由
+
+| 档位 | 适用任务 |
+|---|---|
+| Luna High | 文案、格式化、批量改名、规则明确的重复任务 |
+| Terra Medium | 截图/UI 检查、文档整理、轻量视觉任务 |
+| Sol Medium | 默认开发档：常规功能、单模块修改、普通 Bug、单元测试 |
+| Sol High | 跨文件调用链、普通重构、范围已定位的疑难问题 |
+| Astra Medium | 跨客户端/服务端、授权、数据库、并发时序、复杂识别链路，或 Sol 已失败一次 |
+| Astra High | 高风险、高不确定性、线上事故、数据一致性、安全问题，或低档位连续失败 |
+| xhigh / max / Persistent | 只用于架构攻坚，不进入日常开发 |
+
+不同 Worker 的定位建议：复杂、跨文件、高风险任务优先 CLI 型强模型（Codex/Claude/Gemini）；范围清晰、批量、低成本任务可用 OpenCode 接入的国产模型（DeepSeek/GLM/Kimi/Qwen）。能力随模型版本变化，以实际验收结果为准，不盲目信任低档位。
+
+### 8.2 判断复杂度
+
+派工前问四个问题：
+
+1. 范围是否明确？明确就降一档。
+2. 能否用测试验证？能验证就先用便宜模型。
+3. 改错代价大吗？涉及授权、支付、数据库、线上数据就升一档。
+4. 根因是否未知？未知且跨模块，才考虑 Astra。
+
+### 8.3 升级规则
+
+```text
+Sol Medium 失败两次 -> Sol High
+Sol High 仍定位不了 -> Astra Medium
+Astra Medium 仍失败或风险很高 -> Astra High
+```
+
+不要一开始就使用 Astra High。简单任务使用高档模型通常只会增加成本，不会等比例提高质量。
+
+### 8.4 其他节约方法
+
+- MuserQuest 先压缩任务包，Worker 不读完整聊天记录
+- 项目背景只维护一份 `AGENTS.md` 和架构摘要
+- 每个任务只给相关文件范围，不全仓库乱搜
+- 并行只用于独立任务，默认最多 2 个 Worker
+- 失败任务先分析日志，再决定缩小范围、换模型或升档
+- 在开发日志中记录模型、耗时、结果和返工次数，逐步校准路由
+
+---
+
+## 9. 任务文件格式
+
+任务是 JSON 文件。示例：
+
+```json
+{
+  "title": "修复登录按钮状态",
+  "prompt": "只修改登录页按钮的禁用状态逻辑，并补充对应单元测试。不要改接口和数据结构。",
+  "agent": "codex",
+  "model": "gpt-6.2-sol",
+  "effort": "medium",
+  "allowed_paths": ["src/login/", "tests/login/"],
+  "forbidden": ["不要修改数据库", "不要修改授权逻辑", "不要提交密钥"],
+  "acceptance_commands": ["npm test -- login"],
+  "timeout_seconds": 1800
+}
+```
+
+字段说明：
+
+| 字段 | 说明 |
+|---|---|
+| `title` | 任务标题 |
+| `prompt` | 给 Worker 的具体要求 |
+| `agent` | Worker 名称：`codex`/`claude`/`gemini`/`opencode` 或自定义 CLI |
+| `model` | 模型名称 |
+| `effort` | `low` / `medium` / `high` / `xhigh` / `max` |
+| `allowed_paths` | 允许修改范围 |
+| `forbidden` | 禁止事项 |
+| `acceptance_commands` | Bridge 在 worktree 中运行的验收命令 |
+| `timeout_seconds` | 任务超时秒数 |
+| `dry_run` | 为 `true` 时不调用 Agent，只验证队列和 worktree |
+
+> 注意：验收命令会在本机执行。只运行你信任的任务文件，不要把未知来源的任务 JSON 直接入队。
+
+---
+
+## 10. 派工、运行与查看结果
+
+### 10.1 手动添加任务
+
+```bash
+muserquest enqueue ~/Projects/MyApp \
+  --title "修复登录按钮" \
+  --prompt "只修改登录页按钮状态，补充测试" \
+  --agent codex \
+  --model gpt-6.2-sol \
+  --effort medium \
+  --accept "npm test"
+```
+
+从任务文件入队：
+
+```bash
+muserquest enqueue ~/Projects/MyApp --task-file examples/task.example.json
+```
+
+### 10.2 执行一个任务
+
+```bash
+muserquest run-once ~/Projects/MyApp
+```
+
+### 10.3 启动 Bridge 守护进程
+
+前台运行：
+
+```bash
+muserquest bridge daemon
+```
+
+安装为后台服务：
+
+```bash
+muserquest service install
+muserquest service status
+muserquest service uninstall
+```
+
+各平台服务方式：
+
+- macOS：launchd，`~/Library/LaunchAgents/quest.muser.bridge.plist`
+- Linux：systemd user，`~/.config/systemd/user/muserquest-bridge.service`
+- Windows：Task Scheduler，任务名 `MuserQuestBridge`
+
+### 10.4 查看状态
+
+```bash
+muserquest status ~/Projects/MyApp
+```
+
+结果文件位于：
+
+```text
+~/Projects/MyApp/.muserquest/results/<task-id>.json
+```
+
+日志位于：
+
+```text
+~/Projects/MyApp/.muserquest/logs/<task-id>.log
+```
+
+结果状态含义：
+
+| 状态 | 含义 |
+|---|---|
+| `needs_review` | Worker 完成且验收通过，等待 MuserQuest 审查 |
+| `acceptance_failed` | Worker 完成但验收命令失败 |
+| `failed` | Agent、worktree、超时或其他错误 |
+
+---
+
+## 11. 审查与合并
+
+Worker 完成后不要直接合并。先由 MuserQuest 审查：
+
+1. 查看结果 JSON：状态、分支、变更文件、验收结果
+2. 查看 diff：是否超出允许范围
+3. 按 P1 / P2 / P3 记录问题
+4. P1 必须修复并回归测试
+5. 区分编译、自动化测试、真机验证、线上验证
+6. 审查通过后再合并到 `main`
+
+示例合并流程：
+
+```bash
+cd ~/Projects/MyApp
+git status
+git diff main...muserquest/<task-id>-<name>
+git checkout main
+git merge --no-ff muserquest/<task-id>-<name>
+```
+
+合并后清理 worktree 前，先确认结果已审查、分支已合并、日志已保存。
+
+---
+
+## 12. 并行开发规则
+
+并行不是越多越好。默认最多 2 个 Worker。
+
+适合并行：
+
+- 不同模块、不同文件范围
+- 前端页面与后端接口已定义好契约
+- 文档、测试、独立工具脚本
+
+不适合并行：
+
+- 同时修改同一文件或同一数据结构
+- 依赖关系未定
+- 数据库迁移、授权、支付等高风险任务
+- 根因未知的线上事故
+
+每个并行任务使用独立分支和 worktree，避免互相覆盖。
+
+---
+
+## 13. 安全规范
+
+- 项目纯本地存储；如需备份或分享，自行决定方式，公开前检查历史提交中是否有密钥。
+- 不把密码、Token 写入聊天、任务、日志、代码或 `.env.example`。
+- Worker 不直接修改 `main`。
+- 生产部署、支付、发布、删除、数据库迁移必须人工批准。
+- 涉及授权、卡密、用户数据、线上数据库时，先备份并写回滚方案。
+- 只运行可信任务文件；验收命令会在本机执行。
+- Agent 权限保持最小化；不要默认开启全盘访问或危险全权限模式。
+
+---
+
+## 14. 常见问题
+
+### 14.1 `muserquest` 命令找不到
+
+macOS / Linux：
+
+macOS（zsh）：
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+source ~/.zshrc
+muserquest doctor
+```
+
+Linux（bash）把 `~/.zshrc` 换成 `~/.bashrc`。
+
+Windows PowerShell（运行后关掉 PowerShell 重新打开）：
+
+```powershell
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path","User") + ";$HOME\.local\bin", "User")
+muserquest doctor
+```
+
+### 14.2 Codex / Claude 未安装
+
+运行：
+
+```bash
+muserquest doctor
+```
+
+装了 Codex/ChatGPT 或 Claude 桌面端的，MuserQuest 会自动检测桌面端内置二进制，doctor 显示「桌面端内置」即表示可用，无需再装 CLI。若显示未安装，按提示使用官方流程安装 CLI 并登录（桌面端内部布局可能随版本变化，检测不到时装 CLI 是可靠回退）。
+
+### 14.3 Worker 已移除提示
+
+旧配置里默认 Worker 若是 `deepseek`/`glm`/`kimi`/`qwen` 等 API 型名称，doctor/setup 会提示已移除。运行 `muserquest setup` 改选 CLI 型即可；想用这些模型通过 OpenCode 接入。
+
+### 14.4 Bridge 没有执行任务
+
+检查：
+
+```bash
+muserquest status ~/Projects/MyApp
+muserquest service status
+muserquest bridge daemon
+```
+
+确认任务 JSON 在 `.muserquest/queue/`，且项目已通过 `muserquest init` 注册。
+
+### 14.5 worktree 创建失败
+
+常见原因：
+
+- 项目还没有初始提交
+- 基础分支不存在，例如默认分支不是 `main`
+- 同名任务分支或 worktree 已存在
+
+初始化时可指定基础分支：
+
+```bash
+muserquest init ~/Projects/MyApp --base-branch master
+```
+
+### 14.6 验收命令在 Windows 失败
+
+验收命令使用当前系统 shell。Windows 上不要使用只适用于 Linux/macOS 的命令，例如 `true`、`rm -rf`、`/tmp/...`。跨平台项目建议使用项目自己的测试命令，如 `npm test`、`go test ./...`、`cargo test`。
+
+### 14.7 任务超时或成本过高
+
+- 缩小任务范围
+- 降低模型档位或减少并行
+- 增加明确文件范围和验收命令
+- 先让 MuserQuest 分析日志，不要让 Worker 无限重试
+
+---
+
+## 15. 卸载
+
+删除命令入口即可，配置和项目不受影响。
+
+macOS / Linux：
+
+```bash
+rm ~/.local/bin/muserquest
+```
+
+完全删除配置：
+
+```bash
+rm -rf ~/.muserquest
+```
+
+Windows PowerShell：
+
+```powershell
+Remove-Item "$HOME\.local\bin\muserquest.exe"
+# 完全删除配置：Remove-Item -Recurse -Force "$HOME\.muserquest"
+```
+
+卸载不会删除你的项目目录。
+
+---
+
+## 16. 开源与贡献
+
+MuserQuest 以 MIT License 开源。贡献时请遵守：
+
+- 跨平台优先：Windows、Linux、macOS 都要考虑
+- 核心为 Go 单文件二进制；路径使用 `path/filepath`，不要写死系统路径
+- 新增平台命令时提供降级方案
+- 新增 Agent 适配器时说明登录、权限、沙箱和失败处理
+- 提交前运行测试并更新教程与更新日志
+
+本地测试：
+
+```bash
+go vet ./...
+go test ./... -v
+```
+
+---
+
+## 17. 推荐的第一次使用流程
+
+1. 安装 MuserQuest：macOS/Linux 运行 `curl -fsSL https://muser.quest/install.sh | sh -s -- --agent codex --daemon`，Windows 在 PowerShell 运行 `irm https://muser.quest/install.ps1 | iex`
+2. 检查环境：`muserquest doctor`
+3. 创建项目：`muserquest init ~/Projects/MyApp --agent codex`
+4. 对 MuserQuest 说：`/muserquest 我想开发……`
+5. 等 MuserQuest 完成可行性、需求、UI/UX 和计划
+6. MuserQuest 拆任务并派工，Worker 在独立 worktree 执行
+7. MuserQuest 审查每个任务，P1 清零后合并
+8. 在开发日志中记录模型、成本、结果和返工情况

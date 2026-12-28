@@ -1,0 +1,1 @@
+{"acceptance_commands":["npm test -- login"],"agent":"codex","allowed_paths":["src/login/","tests/login/"],"effort":"medium","forbidden":["不要修改数据库","不要修改授权逻辑","不要提交密钥"],"model":"gpt-6.2-sol","prompt":"只修改登录页按钮的禁用状态逻辑，并补充对应单元测试。不要改接口和数据结构。","timeout_seconds":1800,"title":"修复登录按钮状态"}
