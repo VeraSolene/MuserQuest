@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -253,19 +254,52 @@ func TestOpenCodeACPCancelUsesNativeCancel(t *testing.T) {
 		t.Skip("fake worker uses sh")
 	}
 	script := fakeOpenCodeScript(t, "cancel")
+	started := make(chan struct{})
+	writer := &activitySignalWriter{started: started}
 	var cancelledFlag atomic.Bool
+	stop := make(chan struct{})
 	go func() {
-		time.Sleep(500 * time.Millisecond)
-		cancelledFlag.Store(true)
+		select {
+		case <-started:
+			cancelledFlag.Store(true)
+		case <-stop:
+		case <-time.After(10 * time.Second):
+		}
 	}()
-	var buf lockedWriter
-	buf.w = &strings.Builder{}
 	res := runOpenCodeACP(script, t.TempDir(), "do work", "opencode/big-pickle",
-		20*time.Second, &buf, nil, func() bool { return cancelledFlag.Load() })
+		20*time.Second, writer, nil, func() bool { return cancelledFlag.Load() })
+	close(stop)
 	if !res.started || !res.cancelled {
 		t.Fatalf("ACP cancel result: %+v", res)
 	}
-	if !strings.Contains(buf.w.(*strings.Builder).String(), "[activity] command started: sleep 20") {
-		t.Fatalf("expected in-progress event before cancel:\n%s", buf.w.(*strings.Builder).String())
+	if !strings.Contains(writer.String(), "[activity] command started: sleep 20") {
+		t.Fatalf("expected in-progress event before cancel:\n%s", writer.String())
 	}
+}
+
+// activitySignalWriter signals when the fake ACP worker reports its long
+// command. Cancelling from that event is deterministic; a fixed sleep can
+// fire before the ACP handshake finishes on a loaded machine.
+type activitySignalWriter struct {
+	mu      sync.Mutex
+	b       strings.Builder
+	started chan struct{}
+	once    sync.Once
+}
+
+func (w *activitySignalWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	n, err := w.b.Write(p)
+	text := w.b.String()
+	w.mu.Unlock()
+	if strings.Contains(text, "[activity] command started: sleep 20") {
+		w.once.Do(func() { close(w.started) })
+	}
+	return n, err
+}
+
+func (w *activitySignalWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.String()
 }

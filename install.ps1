@@ -27,7 +27,7 @@ function Show-MuseAuthorization {
 }
 
 if (-not (Test-Path (Join-Path $SrcDir "muserquest.exe"))) {
-  throw "未找到 muserquest.exe。请下载 Windows 安装包（MuserQuest-0.7.2-windows-amd64.zip）。"
+  throw "未找到 muserquest.exe。请下载 Windows 安装包（MuserQuest-0.8.0-windows-amd64.zip）。"
 }
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
   Write-Host "提示：未检测到 Git。Git 是必需依赖（worktree 隔离靠它），请按官方渠道安装：https://git-scm.com/download/win"
@@ -69,7 +69,7 @@ foreach ($legacy in @("bin", "tests")) {
   $legacyPath = Join-Path $AppDir $legacy
   if (Test-Path $legacyPath) { Remove-Item -Recurse -Force $legacyPath }
 }
-foreach ($item in @("templates", "docs", "examples", "bridge", "README.md", "README.en.md", "VERSION", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "install.sh", "install.ps1", "uninstall.sh", "uninstall.ps1")) {
+foreach ($item in @("templates", "docs", "examples", "bridge", "skills", "README.md", "README.en.md", "VERSION", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "install.sh", "install.ps1", "uninstall.sh", "uninstall.ps1")) {
   $src = Join-Path $SrcDir $item
   if (Test-Path $src) {
     $dest = Join-Path $AppDir $item

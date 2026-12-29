@@ -8,7 +8,7 @@
 #   $env:MUSERQUEST_DAEMON = "1"           # install the Bridge service
 #   $env:MUSERQUEST_WORKSPACE = "C:\Users\you\muserquest"
 #   $env:MUSERQUEST_SKIP_MUSE_AUTH = "1"   # skip guided Muse folder step
-#   $env:MUSERQUEST_VERSION = "0.7.2"      # default: pinned below
+#   $env:MUSERQUEST_VERSION = "0.8.0"      # default: pinned below
 #   $env:MUSERQUEST_DOWNLOAD_BASE = "https://muser.quest/releases"
 #   $env:MUSERQUEST_ALLOW_HTTP = "1"       # allow http://127.0.0.1 / localhost
 #                                          # download base (local testing only)
@@ -22,7 +22,7 @@
 $ErrorActionPreference = "Stop"
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
 
-$Version = if ($env:MUSERQUEST_VERSION) { $env:MUSERQUEST_VERSION } else { "0.7.2" }
+$Version = if ($env:MUSERQUEST_VERSION) { $env:MUSERQUEST_VERSION } else { "0.8.0" }
 $Base = if ($env:MUSERQUEST_DOWNLOAD_BASE) { $env:MUSERQUEST_DOWNLOAD_BASE } else { "https://muser.quest/releases" }
 $Agent = if ($env:MUSERQUEST_AGENT) { $env:MUSERQUEST_AGENT } else { "" }
 $Daemon = if ($env:MUSERQUEST_DAEMON) { $env:MUSERQUEST_DAEMON } else { "0" }

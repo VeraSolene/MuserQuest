@@ -35,7 +35,7 @@ build_one() {
   local dir="$STAGE/$name"
   mkdir -p "$dir/docs"
   cp "$STAGE/bin/$asset" "$dir/$exe"
-  cp -R "$ROOT/templates" "$ROOT/examples" "$ROOT/bridge" "$ROOT/scripts" "$dir/"
+  cp -R "$ROOT/templates" "$ROOT/examples" "$ROOT/bridge" "$ROOT/scripts" "$ROOT/skills" "$dir/"
   cp -R "$ROOT/docs/." "$dir/docs/"
   cp "$ROOT"/*.go "$ROOT/go.mod" "$dir/"
   cp "$ROOT/README.md" "$ROOT/README.en.md" "$ROOT/LICENSE" "$ROOT/CHANGELOG.md" \

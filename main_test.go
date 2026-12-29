@@ -726,6 +726,9 @@ func TestMergeSuccessAndRepeatRefused(t *testing.T) {
 	if out, code := runCLI(t, env, "run-once", project); code != 0 {
 		t.Fatalf("run-once code=%d out=%s", code, out)
 	}
+	if out, code := runCLI(t, env, "review", project, id, "--approve", "--note", "审查通过"); code != 0 {
+		t.Fatalf("review code=%d out=%s", code, out)
+	}
 	out, code := runCLI(t, env, "merge", project, id)
 	if code != 0 || !strings.Contains(out, "已合并") {
 		t.Fatalf("merge code=%d out=%s", code, out)
@@ -766,6 +769,9 @@ func TestMergeConflictAbortsCleanly(t *testing.T) {
 	if out, code := runCLI(t, env, "run-once", project); code != 0 {
 		t.Fatalf("run-once 1 code=%d out=%s", code, out)
 	}
+	if out, code := runCLI(t, env, "review", project, id1, "--approve", "--note", "ok"); code != 0 {
+		t.Fatalf("review 1 code=%d out=%s", code, out)
+	}
 	// Second worker writes different content to the same file.
 	cfgPath := filepath.Join(project, ".muserquest", "config.json")
 	cfg, _ := readJSON(cfgPath, jsonMap{}).(jsonMap)
@@ -776,6 +782,9 @@ func TestMergeConflictAbortsCleanly(t *testing.T) {
 	id2 := enqueueFake(t, env, project, "two")
 	if out, code := runCLI(t, env, "run-once", project); code != 0 {
 		t.Fatalf("run-once 2 code=%d out=%s", code, out)
+	}
+	if out, code := runCLI(t, env, "review", project, id2, "--approve", "--note", "ok"); code != 0 {
+		t.Fatalf("review 2 code=%d out=%s", code, out)
 	}
 	if out, code := runCLI(t, env, "merge", project, id1); code != 0 {
 		t.Fatalf("merge 1 code=%d out=%s", code, out)
@@ -792,7 +801,7 @@ func TestMergeConflictAbortsCleanly(t *testing.T) {
 		t.Fatal("half-merged state left behind")
 	}
 	data, _ := loadResultMap(project, id2)
-	if getString(data, "status", "") != "needs_review" {
+	if getString(data, "status", "") != "approved" {
 		t.Fatalf("conflicting task status changed: %v", data)
 	}
 }

@@ -9,6 +9,13 @@
 ## 项目流程
 可行性分析 → 需求分析 → UI/UX 分析 → 开发计划与开发日志 → 任务拆分 → 复杂度评估与模型路由 → Worker 并行执行 → MuserQuest 审查 → 合并与验收 → 发布与复盘。
 
+## 审查与合并
+- Worker 结果先进入 `needs_review`；`review --approve` 记录审查决定并绑定代码指纹，`review --reject` 拒绝。
+- 拒绝时可加 `--rework` 自动生成返工任务（最多 3 轮，继承范围与验收命令）；原任务保持 `rejected`。
+- 只有 `approved`、验收通过、无范围违规且审批后代码未变化的任务才能 `merge`；合并冲突不会留下半合并状态。
+- 依赖任务必须先合并；被拒绝依赖的返工链合并后也会解锁下游。返工链失败则下游进入 `blocked`；每次领取会重新检查依赖，返工链恢复或合并后自动回到队列，也可取消后重新派工。
+- 项目侧聊可通过 `.muserquest/pm/requests/` 的 `dispatch` / `review` / `merge` 请求执行同一套流程，见 `docs/PM_PROTOCOL.md`。
+
 ## 模型路由（Codex 默认档位；其他 Worker 按定位选择）
 - CLI 型强模型（Codex/Claude/Gemini）：复杂、跨文件、高风险任务。
 - OpenCode 接入的国产模型（DeepSeek/GLM/Kimi/Qwen）：范围清晰、批量、低成本任务。

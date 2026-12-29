@@ -88,6 +88,8 @@ muserquest run-once ~/muserquest/projects/MyApp
 muserquest monitor ~/muserquest/projects/MyApp
 muserquest monitor ~/muserquest/projects/MyApp --once
 muserquest cancel ~/muserquest/projects/MyApp <task-id>
+muserquest review ~/muserquest/projects/MyApp <task-id> --approve --note "review passed"
+muserquest review ~/muserquest/projects/MyApp <task-id> --reject --rework --note "please fix ..."
 muserquest merge ~/muserquest/projects/MyApp <task-id>
 muserquest cost ~/muserquest/projects/MyApp
 ```
@@ -95,6 +97,12 @@ muserquest cost ~/muserquest/projects/MyApp
 `monitor` is the unified real-time panel: it shows the queue, running tasks (elapsed time, timeout limit, latest log line, with a "possibly stuck" hint when the log goes quiet), and recent results (acceptance and change summary). It refreshes every 2 seconds by default; Ctrl+C exits. `--once` prints a single snapshot. The old `status` / `status --watch` commands are removed; use `monitor --once` for a one-shot view.
 
 Each task runs on a `muserquest/<task-id>-<name>` branch in an isolated worktree. Results are written to `.muserquest/results/` for review before merge.
+
+Review with `review`: `--approve` records approval bound to a code fingerprint, `--reject` rejects, and `--reject --rework` creates a follow-up task (it inherits the original prompt, allowed/forbidden scope, acceptance commands, worker/model and timeout; at most 3 rounds). `merge` accepts only an `approved` task whose acceptance passed, has no scope violations and whose code still matches the approved fingerprint. `enqueue --depends-on <task-id>` (or `depends_on` in task JSON) makes a downstream task wait for its dependency to merge. If a dependency is rejected but its rework chain is still active, the downstream keeps waiting; a merged rework task unlocks it, while an exhausted chain leaves it `blocked`. Blocked tasks are re-checked on each claim attempt and return to `queued` if a rework task appears or the dependency later becomes active/merged.
+
+### PM Coordinator: project side-chat file protocol
+
+Project initialization creates `.muserquest/pm/`. An authorized project side chat (for example a Muse project chat) does not run commands; it writes JSON to `.muserquest/pm/requests/<request-id>.json` with `dispatch`, `review` or `merge`. `muserquest bridge daemon` or `run-once` claims and validates each request, writes the reply to `responses/<request-id>.json`, the project snapshot to `status.json` and review materials to `reviews/<task-id>.json`. Requests are idempotent by request id and can set only the allowed task fields; they cannot forge task status, review records or callback tokens. PM request files are local code-execution authority, just like the task queue: never put passwords, tokens or other secrets into requests, prompts or review notes, and do not forward whole review packets or logs. See the [PM Coordinator file protocol](docs/PM_PROTOCOL.md) and the [Muse project chat skill](skills/muserquest/SKILL.md).
 
 Every project is its own file-isolation boundary: source, the `.muserquest/` queue, running state, results, logs, worktrees and callback verification records live under that project's root directory only. Two projects with identical task ids never share state or context, and `init` never reads templates from the current working directory. Use one directory per project; do not initialize multiple projects inside one MuserQuest project root.
 
@@ -113,6 +121,8 @@ The uninstaller never removes the top-level workspace `~/muserquest` or its proj
 - [Chinese tutorial](docs/TUTORIAL.md)
 - [Workflow](docs/WORKFLOW.md)
 - [Worker monitoring interfaces](docs/WORKER_MONITORING.md)
+- [PM Coordinator file protocol](docs/PM_PROTOCOL.md)
+- [Muse project chat skill](skills/muserquest/SKILL.md)
 
 ## License
 

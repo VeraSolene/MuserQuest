@@ -1,5 +1,5 @@
 dist/
 *.exe
-muserquest
+/muserquest
 .DS_Store
 website/

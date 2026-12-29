@@ -104,6 +104,8 @@ muserquest bridge daemon
 muserquest monitor ~/muserquest/projects/MyApp
 muserquest monitor ~/muserquest/projects/MyApp --once
 muserquest cancel ~/muserquest/projects/MyApp <task-id>
+muserquest review ~/muserquest/projects/MyApp <task-id> --approve --note "审查通过"
+muserquest review ~/muserquest/projects/MyApp <task-id> --reject --rework --note "请修复……"
 muserquest merge ~/muserquest/projects/MyApp <task-id>
 muserquest cost ~/muserquest/projects/MyApp
 ```
@@ -111,6 +113,12 @@ muserquest cost ~/muserquest/projects/MyApp
 `monitor` 是统一实时面板：显示队列、运行中任务（已运行时长、超时上限、最近日志行，日志长时间无输出会标记“疑似卡住”）和最近结果（验收与改动摘要），默认每 2 秒刷新，Ctrl+C 退出；`--once` 只输出一次快照。旧 `status` / `status --watch` 已移除，一次性查看请改用 `monitor --once`。
 
 每个任务在 `muserquest/<task-id>-<name>` 分支和独立 worktree 中执行，结果写入 `.muserquest/results/`，等待 MuserQuest 审查后再合并。
+
+审查使用 `review`：`--approve` 通过并绑定当前代码指纹，`--reject` 拒绝；拒绝时加 `--rework` 会自动生成返工任务（继承原 prompt、允许/禁止范围、验收命令、Worker/模型/超时，最多 3 轮），也可以只拒绝。只有 `approved`、验收通过、无范围违规且审查后代码指纹未变化的任务才能 `merge`。`enqueue --depends-on <task-id>`（或任务 JSON 的 `depends_on`）会让下游任务等待依赖合并；依赖被拒绝但仍在返工链中时下游继续等待，返工链合并后解锁，返工链全部失败则进入 `blocked`，之后依赖恢复时会自动重新检查。
+
+### PM Coordinator：项目侧聊文件协议
+
+项目初始化会创建 `.muserquest/pm/`。授权了工作目录的项目侧聊（如 Muse 项目侧聊）不需要执行命令，只需向 `.muserquest/pm/requests/<request-id>.json` 写 JSON，支持 `dispatch`（派工）、`review`（审查）和 `merge`（合并）。`muserquest bridge daemon` 或 `run-once` 领取并校验请求，将结果写到 `responses/<request-id>.json`、项目快照写到 `status.json`、审查材料写到 `reviews/<task-id>.json`；每个请求按 request id 幂等归档。请求只能设置允许的任务字段，不能伪造状态、审查记录或回调令牌。完整格式、幂等和错误规则见 [PM Coordinator 文件协议](docs/PM_PROTOCOL.md)，给项目侧聊的操作说明见 [Muse 项目侧聊技能](skills/muserquest/SKILL.md)。
 
 每个项目是独立的文件单元：源码、`.muserquest/` 队列、运行状态、结果、日志、worktree 与邮件核验记录都只保存在该项目自己的根目录下。不同项目即使使用相同的任务 id 也不会共享状态或上下文；初始化时也不会读取当前工作目录里的模板。请为每个项目使用独立目录，不要把多个项目放在同一个 `muserquest init` 目录内。
 
@@ -131,6 +139,8 @@ OpenCode Worker 使用它自己的 ACP 接口 `opencode acp`（stdio JSON-RPC）
 - `~/.muserquest/config.json` 含 SMTP 应用专用密码时权限收紧为 0600；不要把它提交到 Git 或发到聊天
 - 任务有超时、验收命令和禁止事项；allowed_paths 由 Bridge 强制检查，越界即标记 scope_violation
 - 任务队列文件等同本机代码执行权限，只放入你信任的任务；导入已有目录不会自动提交原有文件
+- PM 请求文件同样等同本机代码执行权限；只让受信任的项目侧聊在已授权目录中写请求，不要把密码、令牌或秘密写进 prompt、审查 note 或请求
+- 审查包和日志可能包含 prompt、Worker 输出与代码内容，只在本地查看；不要整份转发到邮件或聊天
 - 生产、支付、发布、删除等动作不由 Worker 自行执行
 - 并行上限默认 2 个 Worker
 

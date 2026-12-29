@@ -114,7 +114,7 @@ create_workspace
 mkdir -p "$APP_DIR" "$BIN_DIR"
 # Remove legacy Python-era files when upgrading from <=0.2.2.
 rm -rf "$APP_DIR/bin" "$APP_DIR/tests"
-for item in templates docs examples bridge README.md README.en.md VERSION LICENSE CHANGELOG.md CONTRIBUTING.md SECURITY.md install.sh install.ps1 uninstall.sh uninstall.ps1; do
+for item in templates docs examples bridge skills README.md README.en.md VERSION LICENSE CHANGELOG.md CONTRIBUTING.md SECURITY.md install.sh install.ps1 uninstall.sh uninstall.ps1; do
   if [ -e "$SRC_DIR/$item" ]; then
     rm -rf "$APP_DIR/$item"
     cp -R "$SRC_DIR/$item" "$APP_DIR/$item"

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.0 - 2026-12-28
+- 新增 `muserquest review <project> <task-id>`：`--approve` 通过审查，`--reject` 拒绝，拒绝时可 `--rework` 自动生成返工任务。明确任务状态机 `queued → running → needs_review → approved/rejected → merged`；仅 `needs_review` / `approved` 可审查，`merge` 只接受 `approved`。
+- 审查通过绑定代码指纹（任务分支头 + worktree 改动 + 未跟踪文件内容）；审查后代码变化会让审批失效，必须重新审查。返工任务继承原 prompt、`allowed_paths`、`forbidden`、验收命令、Worker/模型/effort 与超时，`rework_of` 指向直接父任务、`rework_round` 递增，最多 3 轮；原任务保持 `rejected`。
+- 依赖调度：`enqueue --depends-on`、任务 JSON 和 PM 派工支持 `depends_on`，校验任务 id、未知依赖与循环依赖；依赖必须 `merged` 才领取下游任务。被拒绝依赖的返工链会保持下游等待，返工链合并后解锁；返工链耗尽或依赖以失败/取消等终态结束时下游标记 `blocked`，每次领取时重新检查依赖，之后出现返工任务或依赖合并会自动回到 `queued`。
+- 新增 PM Coordinator 项目级文件协议：项目内 `.muserquest/pm/requests/<request-id>.json` 支持 `dispatch` / `review` / `merge`，由 `bridge daemon` 或 `run-once` 领取校验；响应写入 `responses/`，请求按 request id 幂等归档。`status.json` 提供任务/请求快照，`reviews/<task-id>.json` 提供审查包（含 prompt、验收、diff 摘要、Worker 输出末尾、审查与合并状态，不含回调令牌）；`.muserquest/events.jsonl` 记录状态流转。入队、开始执行、完成、审查、返工、合并和取消都会刷新快照；损坏的排队任务文件会直接记录 `failed` 并生成审查包与状态。
+- PM 协议只允许白名单任务字段，不能设置 `status`、`review`、`callback_token` 等运行字段；有效但字段错误的请求整批拒绝并返回 `error` 响应，不完整 JSON 留在收件箱等待重试。CLI 与 PM 共用同一状态机、审查指纹、验收和试合并检查。
+- 旧版本项目也会在状态目录补写自忽略的 `.muserquest/.gitignore`（覆盖队列、结果、日志、worktree、邮件核验记录、PM 请求与事件日志），防止升级后本地 prompt、状态或令牌记录被 `git add -A` 误提交。
+- 文档与技能：新增 `docs/PM_PROTOCOL.md`（目录、请求格式、幂等、状态机、错误与安全边界）和 `skills/muserquest/SKILL.md`（Muse 项目侧聊操作规则）；README、英文 README、教程、工作流、命令审查和源码发布包同步更新。
+
 ## 0.7.2 - 2026-12-28
 - 安装流程创建顶层工作目录 `~/muserquest`（可用 `MUSERQUEST_WORKSPACE` 覆盖）；全新/空目录同时创建 `projects/`，已有目录内容绝不被覆盖。网页安装、手动包安装、Windows PowerShell 安装逻辑保持一致。
 - 安装末尾新增 Muse 授权目录引导步骤：打印工作目录及 `Muse → Settings → File system access → Allowed folders → Add folder` 操作路径；macOS 交互安装可选择打开 Muse 后完成授权，`--yes`/非交互模式只提示，`MUSERQUEST_SKIP_MUSE_AUTH=1` 可跳过。授权本身由 Muse 的文件夹选择器确认，安装脚本不会修改应用设置。

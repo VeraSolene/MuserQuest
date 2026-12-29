@@ -77,12 +77,17 @@ Worker 只负责执行单个任务：
 Bridge 是本地桥接程序，负责：
 
 - 监听已注册项目的 `.muserquest/queue/`
+- 处理项目 `.muserquest/pm/requests/` 里的 PM 派工、审查和合并请求
 - 原子认领任务，避免重复执行
 - 限制并行 Worker 数量，默认最多 2 个
 - 为每个任务创建 `muserquest/<task-id>-<name>` 分支和独立 worktree
 - 按任务指定的 Worker、模型和推理档位启动 CLI Worker（桌面端内置二进制自动检测）
 - 运行验收命令
 - 把结果写入 `.muserquest/results/`，日志写入 `.muserquest/logs/`
+
+### 2.4 PM Coordinator
+
+PM Coordinator 是 Bridge 内的项目级文件协议。项目侧聊（例如被用户授权了 MuserQuest 工作目录的 Muse 侧聊）把 `dispatch` / `review` / `merge` 请求写成 JSON，放到项目的 `.muserquest/pm/requests/`；Bridge 校验后执行，并把每个请求的响应写到 `pm/responses/`，把状态快照写到 `pm/status.json`，把审查材料写到 `pm/reviews/<task-id>.json`。项目侧聊不需要 shell，也不能直接改队列或结果。协议见 [PM Coordinator 文件协议](PM_PROTOCOL.md)。
 
 ---
 
@@ -197,7 +202,7 @@ muserquest doctor
 
 ```text
 MuserQuest 环境检查（https://muser.quest）
-操作系统：macOS arm64 / MuserQuest 0.7.2
+操作系统：macOS arm64 / MuserQuest 0.8.0
 默认执行 Worker：codex
 ✓ Git：git version ...
 可用 Worker（muserquest setup --agent <名称> 选择）：
@@ -431,6 +436,7 @@ Astra Medium 仍失败或风险很高 -> Astra High
 | `forbidden` | 禁止事项 |
 | `acceptance_commands` | Bridge 在 worktree 中运行的验收命令 |
 | `timeout_seconds` | 任务超时秒数 |
+| `depends_on` | 依赖的任务 id 数组；依赖合并后才领取，可引用之后才出现的任务 |
 | `dry_run` | 为 `true` 时不调用 Agent，只验证队列和 worktree |
 
 > 注意：验收命令会在本机执行。只运行你信任的任务文件，不要把未知来源的任务 JSON 直接入队。
@@ -514,10 +520,15 @@ muserquest monitor ~/muserquest/projects/MyApp --once
 
 | 状态 | 含义 |
 |---|---|
+| `queued` | 在队列中等待（可能还在等待依赖） |
+| `running` | Worker 正在独立 worktree 中执行 |
 | `needs_review` | Worker 完成且验收通过，等待 MuserQuest 审查 |
+| `approved` | 审查通过，等待合并；审查后代码变化会使审批失效 |
+| `rejected` | 审查拒绝；原任务不合并且不会自动恢复，返工是新任务 |
 | `acceptance_failed` | Worker 完成但验收命令失败 |
 | `failed` | Agent、worktree、超时或其他错误 |
 | `cancelled` | 被 `cancel` 叫停，worktree 与日志保留 |
+| `blocked` | 依赖已终态且未合并；每次领取时会重新检查，依赖恢复等待或合并后回到队列，也可以取消 |
 | `merged` | 已通过 `merge` 合并到默认分支 |
 
 ---
@@ -549,9 +560,20 @@ muserquest callback status
 
 ---
 
-## 11. 审查与合并
+## 11. 审查、返工与合并
 
-Worker 完成后不要直接合并。先由 MuserQuest 审查：
+### 审查状态机
+
+Worker 完成后不要直接合并。任务状态流转为：
+
+```text
+queued -> running -> needs_review -> approved -> merged
+                 |               -> rejected（返工是新任务）
+                 -> failed / cancelled / acceptance_failed / scope_violation
+queued -> failed（任务文件损坏）/ cancelled / blocked -> queued（依赖恢复）
+```
+
+先由 MuserQuest 审查：
 
 1. 查看结果 JSON：状态、分支、变更文件、验收结果
 2. 查看 diff：是否超出允许范围
@@ -559,6 +581,39 @@ Worker 完成后不要直接合并。先由 MuserQuest 审查：
 4. P1 必须修复并回归测试
 5. 区分编译、自动化测试、真机验证、线上验证
 6. 审查通过后再合并到 `main`
+
+审查用 `review` 命令记录决定，而不再直接合并 `needs_review` 任务：
+
+```bash
+muserquest review ~/muserquest/projects/MyApp <task-id> \
+  --approve --note "验收通过，改动符合范围" --reviewer Muse
+
+muserquest review ~/muserquest/projects/MyApp <task-id> \
+  --reject --note "禁用状态下按钮仍可点击，请修复并补充边界测试"
+
+# 拒绝并自动生成返工任务：
+muserquest review ~/muserquest/projects/MyApp <task-id> \
+  --reject --rework --note "禁用状态下按钮仍可点击，请修复并补充边界测试"
+```
+
+- `--approve` 通过审查，记录审查者、意见、时间和当前**代码指纹**（任务分支头 + worktree 改动 + 未跟踪文件内容），状态变为 `approved`。
+- 审查后任何人再改任务分支或 worktree，代码指纹都会变化，审批自动失效；`merge` 会拒绝，必须重新审查。
+- 只有 `needs_review` 或 `approved` 可审查。`acceptance_failed`、`failed`、`cancelled`、`scope_violation` 等状态不能直接审查，应根据日志重新派工或处理。
+- `--reject` 把原任务标为 `rejected`。加 `--rework` 会创建新任务：继承原 prompt、`allowed_paths`、`forbidden`、验收命令、Worker/模型/effort 与超时，并追加审查意见；`rework_of` 指向直接父任务，`rework_round` 递增，最多 3 轮。未提供审查意见时会附加通用的返工指引。原任务仍是 `rejected`，不会自动恢复。
+- 审查者可通过 `--reviewer NAME` 指定（默认 `MuserQuest`）。
+- PM Coordinator 还会生成 `.muserquest/pm/reviews/<task-id>.json` 审查包，`review` 和 `merge` 后会刷新；本机审查时可直接读取。它含 prompt、diff 摘要、验收、Worker 输出末尾和审查记录，但不含回调令牌；其中仍可能包含代码、日志和秘密，不要整份转发。
+
+依赖调度：
+
+```bash
+muserquest enqueue ~/muserquest/projects/MyApp \
+  --title "接入登录接口" --prompt "……" \
+  --depends-on <前置任务-id>
+```
+
+依赖必须在 `merged` 后才领取（仅 `approved` 不会解锁，因为代码还没进入下游 worktree 的基线）。如果依赖被拒绝但已有自动返工任务，下游会继续等待返工链；返工链中出现 `merged` 后解锁。返工链全部失败或依赖以失败/取消等终态结束时，下游标记 `blocked`。每次领取任务时都会重新检查 blocked 任务的依赖；如果之后有新返工任务或依赖变为可等待/已合并，它会自动回到 `queued`。仍阻塞时可以取消后重新派工。
+
+### 合并
 
 审查通过后一键合并：
 
@@ -568,7 +623,7 @@ muserquest merge ~/muserquest/projects/MyApp <task-id>
 muserquest merge ~/muserquest/projects/MyApp <task-id> --cleanup
 ```
 
-`merge` 只接受 `needs_review` 且验收通过、无范围违规的任务；合并前检查主工作区干净、位于默认分支，并先在临时 worktree 试合并——有冲突会中止并列出冲突文件，不会留下半合并状态。合并使用 `--no-ff`，结果 JSON 记录合并提交哈希；重复合并会被拒绝。
+`merge` 只接受 `approved`、验收通过、无范围违规、且审查通过的代码指纹仍与当前代码一致的任务；合并前检查主工作区干净、位于默认分支，并先在临时 worktree 试合并——有冲突会中止并列出冲突文件，不会留下半合并状态，任务仍是 `approved`。合并使用 `--no-ff`，结果 JSON 记录合并提交哈希；重复合并会被拒绝。
 
 方向错了随时叫停：
 
@@ -585,6 +640,74 @@ muserquest cost ~/muserquest/projects/MyApp
 ```
 
 按任务与模型汇总数量、总耗时和 token 合计。token 从 Worker 输出解析（如 `tokens used: 12,345`），Worker 没报告的记为未知、不估算，汇总会注明记录覆盖率。
+
+### PM Coordinator：项目侧聊文件协议
+
+项目初始化会创建 `.muserquest/pm/`。授权了工作目录的项目侧聊可以不执行 shell，只通过文件与 Bridge 协作：
+
+```text
+.muserquest/pm/
+├── requests/<request-id>.json     项目侧聊写入
+├── processing/<request-id>.json   已被 Bridge 领取
+├── processed/<request-id>.json    已归档
+├── responses/<request-id>.json    每个请求的响应
+├── reviews/<task-id>.json         自动生成的审查包
+└── status.json                    项目状态快照
+```
+
+派工请求示例（文件保存为 `.muserquest/pm/requests/req-001.json`）：
+
+```json
+{
+  "api_version": 1,
+  "request_id": "req-001",
+  "action": "dispatch",
+  "tasks": [
+    {
+      "id": "T-001",
+      "title": "修复登录按钮状态",
+      "prompt": "只修改登录页按钮禁用逻辑，补充单元测试，不要改接口。",
+      "allowed_paths": ["src/login/", "tests/login/"],
+      "forbidden": ["不要修改授权逻辑"],
+      "acceptance_commands": ["npm test -- login"],
+      "timeout_seconds": 1800
+    }
+  ]
+}
+```
+
+审查与合并：
+
+```json
+{
+  "api_version": 1,
+  "request_id": "req-002",
+  "action": "review",
+  "task_id": "T-001",
+  "decision": "approve",
+  "note": "验收通过，改动符合范围。",
+  "reviewer": "Muse project chat"
+}
+```
+
+```json
+{
+  "api_version": 1,
+  "request_id": "req-003",
+  "action": "merge",
+  "task_id": "T-001",
+  "cleanup": true
+}
+```
+
+- 请求内容中的 `request_id` 必须与文件名去掉 `.json` 后一致；同一个 request id 只执行一次。响应写入 `responses/<request-id>.json`，`status` 为 `ok` 或 `error`。字段错误但 JSON 有效的请求也会归档并返回 `error`；不完整的 JSON 留在 `requests/`，下个周期重试。
+- `dispatch` 的每个任务必须显式给出唯一 `id` 和 `prompt`。只允许 [PM 协议](PM_PROTOCOL.md) 列出的任务字段，出现 `status`、`review`、`callback_token`、`merged_commit` 等运行字段会让整个批次失败。已有 id（包括已合并/失败的历史 id）不能复用；未知依赖或循环依赖整批拒绝。
+- `review` 使用 `approve` / `reject`；拒绝时可加 `"rework": true`。`merge` 可加 `"cleanup": true`。规则与 CLI 相同，同样受审查指纹、验收和试合并检查约束。
+- Bridge 在 `muserquest bridge daemon` 每个周期或 `muserquest run-once` 开头处理 PM 请求。如果请求一直留在 `requests/`，先确认 Bridge 正在运行、项目已注册。项目侧聊通过读取响应、`status.json` 和审查包了解进度。
+- v1 不会因为 PM 请求向聊天推送消息，也不会由 review/merge 请求触发邮件；Worker 进入终态的回调邮件保持原样。项目侧聊需要轮询本地状态，或由用户/主会话转发非敏感的任务路由信息。回调令牌不进入 PM 响应、状态或审查包。
+- 给 Muse 项目侧聊的操作说明在 [skills/muserquest/SKILL.md](../skills/muserquest/SKILL.md)，完整字段与错误规则在 [PM Coordinator 文件协议](PM_PROTOCOL.md)。
+
+PM 请求文件和任务队列一样，等同本机代码执行授权。只让受信任的项目侧聊在已授权目录中写请求，不要把密码、令牌或其他秘密写进 prompt、审查 note 或请求；不要把整份审查包或日志转发到邮件/聊天。
 
 ---
 
@@ -617,6 +740,8 @@ muserquest cost ~/muserquest/projects/MyApp
 - 生产部署、支付、发布、删除、数据库迁移必须人工批准。
 - 涉及授权、卡密、用户数据、线上数据库时，先备份并写回滚方案。
 - 只运行可信任务文件；验收命令会在本机执行。
+- PM 请求文件同样等同本机代码执行权限；只允许受信任的项目侧聊写请求，不要把秘密放进 prompt/审查 note，也不要让请求直接改队列或结果。
+- 审查包、结果和日志可能含代码、prompt 与 Worker 输出；只在本地查看，不要整份转发到邮件或聊天。一次性令牌不写进请求、邮件转发内容或聊天，也不要改名为其他字段绕过保护。
 - Agent 权限保持最小化；不要默认开启全盘访问或危险全权限模式。
 
 ---
@@ -694,6 +819,18 @@ muserquest init ~/muserquest/projects/MyApp --base-branch master
 - 降低模型档位或减少并行
 - 增加明确文件范围和验收命令
 - 先让 MuserQuest 分析日志，不要让 Worker 无限重试
+
+### 14.8 PM 请求没有响应
+
+先确认请求确实在项目自己的 `.muserquest/pm/requests/` 且文件名与 `request_id` 一致：
+
+```bash
+muserquest monitor ~/muserquest/projects/MyApp --once
+muserquest service status
+muserquest run-once ~/muserquest/projects/MyApp
+```
+
+`run-once` 会先处理 PM 请求。响应在 `pm/responses/<request-id>.json`；有效 JSON 但字段错误的请求会返回 `error` 并归档，不完整的 JSON 会留在 `requests/` 等待重试。若请求长期停在 `processing/` 且没有响应，先确认 Bridge/手动进程是否仍在运行，不要直接编辑队列或结果。确认已经处理过的 request id 不要重复使用；用新 id 重试。
 
 ---
 
