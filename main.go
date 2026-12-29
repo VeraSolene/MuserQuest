@@ -831,6 +831,7 @@ func ensureGitignore(project string) {
 		".muserquest/logs/", ".muserquest/worktrees/", ".muserquest/callbacks/",
 		".muserquest/pm/", ".muserquest/sandbox/", ".muserquest/config.json",
 		".muserquest/events.jsonl", ".muserquest.imported-*/", ".muserquest.quarantine-*/",
+		".muserquest.replaced-*/",
 		".env", ".env.*", "!.env.example"}
 	changed := false
 	for _, w := range wanted {
@@ -2954,13 +2955,13 @@ func cmdService(action string) int {
 // ---- CLI parsing ----
 
 const mainHelp = `usage: muserquest [-h] [--version]
-                  {setup,doctor,init,enqueue,run-once,bridge,service,monitor,models,review,cancel,merge,cost,callback}
+                  {setup,doctor,init,enqueue,run-once,bridge,service,monitor,models,review,cancel,merge,cost,callback,quarantine}
                   ...
 
 MuserQuest Bridge
 
 positional arguments:
-  {setup,doctor,init,enqueue,run-once,bridge,service,monitor,models,review,cancel,merge,cost,callback}
+  {setup,doctor,init,enqueue,run-once,bridge,service,monitor,models,review,cancel,merge,cost,callback,quarantine}
     setup               选择 Agent 并检查依赖
     doctor              检查 Git 与所选 Worker
     init                指定/创建本地项目目录并导入 MuserQuest
@@ -2975,6 +2976,7 @@ positional arguments:
     merge               审查通过后合并任务分支到默认分支
     cost                成本账本：按任务/模型汇总耗时与 token
     callback            任务完成邮件唤醒配置与测试
+    quarantine          查看、清理或恢复隔离的项目状态
 
 options:
   -h, --help            show this help message and exit
@@ -3132,6 +3134,21 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
+`,
+	"quarantine": `usage: muserquest quarantine [-h] {list,clean,restore} ...
+
+positional arguments:
+  {list,clean,restore}
+    list                列出项目的隔离状态
+    clean               删除隔离状态（需要 --yes）
+    restore             用完整导入状态替换当前项目状态（需要 --yes）
+
+options:
+  -h, --help            show this help message and exit
+
+  quarantine list project
+  quarantine clean project --yes
+  quarantine restore project .muserquest.imported-<time> --yes
 `,
 }
 
@@ -3362,6 +3379,45 @@ func run(args []string) int {
 			return fail(fmt.Errorf("models 需要一个项目路径"))
 		}
 		return cmdModels(p.positional[0], p.bools["json"])
+	case "quarantine":
+		if len(rest) == 0 {
+			fmt.Fprint(os.Stderr, subHelp["quarantine"])
+			return 2
+		}
+		action := rest[0]
+		qargs := rest[1:]
+		switch action {
+		case "list":
+			p, err := parseFlags(qargs, map[string]flagSpec{})
+			if err != nil {
+				return fail(err)
+			}
+			if len(p.positional) != 1 {
+				return fail(fmt.Errorf("quarantine list 需要一个项目路径"))
+			}
+			return cmdQuarantineList(p.positional[0])
+		case "clean":
+			p, err := parseFlags(qargs, map[string]flagSpec{"yes": {kind: "bool"}})
+			if err != nil {
+				return fail(err)
+			}
+			if len(p.positional) != 1 {
+				return fail(fmt.Errorf("quarantine clean 需要一个项目路径"))
+			}
+			return cmdQuarantineClean(p.positional[0], p.bools["yes"])
+		case "restore":
+			p, err := parseFlags(qargs, map[string]flagSpec{"yes": {kind: "bool"}})
+			if err != nil {
+				return fail(err)
+			}
+			if len(p.positional) != 2 {
+				return fail(fmt.Errorf("quarantine restore 需要项目路径和隔离目录名"))
+			}
+			return cmdQuarantineRestore(p.positional[0], p.positional[1], p.bools["yes"])
+		default:
+			fmt.Fprint(os.Stderr, subHelp["quarantine"])
+			return 2
+		}
 	case "callback":
 		if len(rest) == 0 {
 			fmt.Fprint(os.Stderr, subHelp["callback"])

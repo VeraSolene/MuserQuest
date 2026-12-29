@@ -327,6 +327,23 @@ MyApp/
 
 `.muserquest/config.json` 记录项目的 `agent`（默认 Worker）与 `default_model`（默认模型），新项目默认忽略它，属于本机项目配置。
 
+### 6.4 管理隔离状态
+
+导入隔离和仓库跟踪防护会在项目目录外保留 `.muserquest.imported-<时间>`、`.muserquest.quarantine-<时间>` 等隔离目录，它们不会被 Bridge 读取。可以查看或清理：
+
+```bash
+muserquest quarantine list ~/muserquest/projects/MyApp
+muserquest quarantine clean ~/muserquest/projects/MyApp --yes
+```
+
+如果确认某个完整导入状态可信，可以在停止 Bridge 后恢复：
+
+```bash
+muserquest quarantine restore ~/muserquest/projects/MyApp .muserquest.imported-<时间> --yes
+```
+
+恢复会把当前的 `.muserquest` 另存为 `.muserquest.replaced-<时间>`，再用备份替换；恢复后的状态仍按当前安全规则加载，被 Git 跟踪的配置可执行字段和队列/PM 请求仍然不会执行。仓库跟踪文件的隔离项（`.muserquest.quarantine-*`）只能检查或清理，不提供“恢复为项目状态”。
+
 ---
 
 ## 7. 使用 MuserQuest 开发项目
@@ -868,7 +885,7 @@ muserquest run-once ~/muserquest/projects/MyApp
 
 ### 14.10 导入后原来的任务或配置不见了
 
-未注册目录里已有的 `.muserquest` 默认被整体移到同级的 `.muserquest.imported-<时间>`，并没有删除。确认内容可信后，可以停止 Bridge，将需要的内容移回 `.muserquest`；或者在首次导入时使用 `--trust-existing-state` 保留原状态。被 Git 跟踪的队列任务、PM 请求会被隔离拒绝执行，被跟踪的项目 `agent_commands`/`worker_sandbox` 会被忽略，这是为了避免仓库配置直接执行命令或关闭沙箱。
+未注册目录里已有的 `.muserquest` 默认被整体移到同级的 `.muserquest.imported-<时间>`，并没有删除。用 `muserquest quarantine list <project>` 可以看到它；确认可信后停止 Bridge，用 `muserquest quarantine restore <project> <name> --yes` 恢复，或者在首次导入时使用 `--trust-existing-state` 保留原状态。被 Git 跟踪的队列任务、PM 请求会被隔离拒绝执行，被跟踪的项目 `agent_commands`/`worker_sandbox` 会被忽略，这是为了避免仓库配置直接执行命令或关闭沙箱。
 
 ---
 

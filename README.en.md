@@ -4,6 +4,10 @@
 
 <h1 align="center">MuserQuest</h1>
 
+<p align="center">
+  <a href="https://github.com/VeraSolene/MuserQuest/actions/workflows/ci.yml"><img src="https://github.com/VeraSolene/MuserQuest/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+</p>
+
 <p align="center"><strong>One agent manages the project. Four CLIs write the code.</strong></p>
 <p align="center">From requirements and planning to dispatch, review and merge, MuserQuest closes the development loop locally.</p>
 

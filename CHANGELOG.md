@@ -7,6 +7,8 @@
 - 中断任务恢复：Bridge 启动和轮询时把失去所有者的 `running` 记录标记为 `interrupted`（已请求取消的标记为 `cancelled`），保留 worktree 与日志，不自动重跑；仍由存活 Bridge 或 Worker 持有的任务不会被误回收。
 - macOS Worker 隔离增强：默认阻止读取 `MUSERQUEST_HOME`，并阻止写入 shell 启动文件、`~/.local/bin` 与 LaunchAgents；网络和其他路径读取仍是已披露的限制。
 - Worker 探测只保留 CLI：移除 Codex/Claude 桌面端内置二进制探测及相关测试，`doctor` 只报告 CLI 来源。
+- 隔离状态管理：新增 `muserquest quarantine list/clean/restore`；清理和恢复都需要显式 `--yes`，恢复前拒绝存在运行中任务或处理中 PM 请求的项目，并把当前状态保留为 `.muserquest.replaced-<时间>`。
+- Windows 集成覆盖：新增 cmd.exe Worker 执行、验收、审查、合并和运行中取消测试；CI 同时上传 Linux coverage 工件并输出覆盖率摘要。
 - 新增导入隔离、被跟踪的配置/任务/PM 请求、Worker 自行提交、合并前范围复核、中断恢复、Claude 参数和沙箱策略的回归测试；README、教程、PM 协议与命令审计同步更新。
 
 ## 0.10.1 - 2026-12-28

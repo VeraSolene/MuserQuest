@@ -21,6 +21,7 @@
 | `merge` | 审查通过后合并到默认分支，试合并查冲突 | 保留 | 仅接受 `approved` 且指纹一致的任务；PM 的 `merge` action 与 CLI 共用同一实现 |
 | `cost` | 按任务/模型汇总耗时与 token | 保留 | 成本可见性；实时监控面板已显示任务活动，但独立账本尚未被替代 |
 | `callback setup/test/status/verify` | 配置/测试邮件唤醒，核对一次性令牌 | 新增 | 用户要求的 Worker 完成即时唤醒通道；邮件内含不含令牌的路由安全块，依赖阻塞会发送纯路由提醒 |
+| `quarantine list/clean/restore` | 查看、清理或恢复项目隔离状态 | 新增 | 导入隔离与仓库跟踪状态的可管理入口；`clean` 和 `restore` 都要求显式 `--yes`，恢复前拒绝运行中任务与处理中 PM 请求 |
 
 ## Worker 与模型选择（v0.8.1 新增）
 

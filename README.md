@@ -4,6 +4,10 @@
 
 <h1 align="center">MuserQuest</h1>
 
+<p align="center">
+  <a href="https://github.com/VeraSolene/MuserQuest/actions/workflows/ci.yml"><img src="https://github.com/VeraSolene/MuserQuest/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+</p>
+
 <p align="center"><strong>一个 Agent 管项目，四个 CLI 写代码。</strong></p>
 <p align="center">从需求、计划、派工到审查与合并，MuserQuest 在本地完成整个开发闭环。</p>
 
