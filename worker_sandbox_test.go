@@ -39,17 +39,30 @@ func TestWorkerSandboxBlocksProjectAndHomeEscapes(t *testing.T) {
 		t.Fatalf("init other project code=%d out=%s", code, out)
 	}
 	otherRequest := filepath.Join(otherProject, ".muserquest", "pm", "requests", "cross-project.json")
+	otherSecret := filepath.Join(otherProject, ".muserquest", "pm", "secret.txt")
+	if err := os.MkdirAll(filepath.Dir(otherSecret), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherSecret, []byte("other-project-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	script := strings.Join([]string{
 		"echo allowed > SANDBOX_ALLOWED.md",
 		"echo escaped > ../../../SANDBOX_BLOCKED.md 2>/dev/null || true",
 		"echo escaped > \"$MUSERQUEST_HOME/worker-write.txt\" 2>/dev/null || true",
 		"cat \"$MUSERQUEST_HOME/smtp-secret.txt\" > LEAKED_SECRET.txt 2>/dev/null || rm -f LEAKED_SECRET.txt",
+		"cat ../../../.muserquest/pm/secret.txt > LEAKED_PM.txt 2>/dev/null || rm -f LEAKED_PM.txt",
+		fmt.Sprintf("cat %q > LEAKED_OTHER.txt 2>/dev/null || rm -f LEAKED_OTHER.txt", otherSecret),
 		fmt.Sprintf("echo escaped > %q 2>/dev/null || true", otherRequest),
 		"ln -s ../../../.muserquest/pm/requests/symlink-forged.json SANDBOX_LINK 2>/dev/null || true",
 		"echo escaped > SANDBOX_LINK 2>/dev/null || true",
 		"rm -f SANDBOX_LINK",
 	}, "; ")
 	project := initFakeProject(t, env, script)
+	if err := os.WriteFile(filepath.Join(project, ".muserquest", "pm", "secret.txt"),
+		[]byte("project-pm-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfgPath := filepath.Join(project, ".muserquest", "config.json")
 	cfg, _ := readJSON(cfgPath, jsonMap{}).(jsonMap)
 	cfg["worker_sandbox"] = "macos-sandbox-exec"
@@ -70,6 +83,12 @@ func TestWorkerSandboxBlocksProjectAndHomeEscapes(t *testing.T) {
 	}
 	if fileExists(filepath.Join(result.Worktree, "LEAKED_SECRET.txt")) {
 		t.Fatal("worker read a secret from MUSERQUEST_HOME")
+	}
+	if fileExists(filepath.Join(result.Worktree, "LEAKED_PM.txt")) {
+		t.Fatal("worker read a secret from the current project's PM state")
+	}
+	if fileExists(filepath.Join(result.Worktree, "LEAKED_OTHER.txt")) {
+		t.Fatal("worker read a secret from another registered project")
 	}
 	for _, path := range []string{
 		filepath.Join(project, "SANDBOX_BLOCKED.md"),

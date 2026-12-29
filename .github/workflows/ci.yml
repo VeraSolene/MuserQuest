@@ -18,6 +18,15 @@ jobs:
         run: |
           git config --global user.name "MuserQuest CI"
           git config --global user.email "ci@example.com"
+      - name: Install bubblewrap
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Allow bubblewrap user namespaces
+        if: runner.os == 'Linux'
+        run: |
+          if sysctl kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - name: Vet
         run: go vet ./...
       - name: Run tests

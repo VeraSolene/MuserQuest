@@ -349,7 +349,12 @@ func runShellTeePID(timeout time.Duration, dir, command string, logW io.Writer, 
 func runShellTeePIDWithSandbox(timeout time.Duration, dir, command string, logW io.Writer,
 	onStart func(pid int), sandbox *workerSandbox) cmdResult {
 	if runtime.GOOS == "windows" {
-		return runCmdTeePID(timeout, dir, "", logW, onStart, "cmd", "/c", command)
+		exe, prefix := "cmd", []string{}
+		if sandbox != nil {
+			exe, prefix = sandbox.wrap("cmd")
+		}
+		args := append(append([]string{}, prefix...), "/c", command)
+		return runCmdTeePID(timeout, dir, "", logW, onStart, exe, args...)
 	}
 	exe, prefix := "sh", []string{}
 	if sandbox != nil {
@@ -519,7 +524,7 @@ func loadProjectConfigRaw(project string) jsonMap {
 	// shared through a tracked config, and global commands remain usable.
 	storedTracked := projectConfigTracked(project)
 	for k, v := range stored {
-		if k == "agent_commands" || k == "worker_sandbox" {
+		if k == "agent_commands" || k == "worker_sandbox" || k == "worker_sandbox_command" {
 			continue
 		}
 		cfg[k] = v
@@ -547,6 +552,14 @@ func loadProjectConfigRaw(project string) jsonMap {
 	if !storedTracked {
 		if v, ok := stored["worker_sandbox"]; ok {
 			cfg["worker_sandbox"] = v
+		}
+	}
+	if v, ok := global["worker_sandbox_command"]; ok {
+		cfg["worker_sandbox_command"] = v
+	}
+	if !storedTracked {
+		if v, ok := stored["worker_sandbox_command"]; ok {
+			cfg["worker_sandbox_command"] = v
 		}
 	}
 	return cfg
@@ -907,6 +920,7 @@ func cmdInit(o initOptions) int {
 	if name == "" {
 		name = filepath.Base(project)
 	}
+	wasRegistered := isRegisteredProject(project)
 	trackedConfig := projectConfigTracked(project)
 	quarantined, err := quarantineImportedState(project, o.trustExistingState)
 	if err != nil {
@@ -919,7 +933,7 @@ func cmdInit(o initOptions) int {
 		fmt.Println("这份备份不会被执行；如确认可信，请先停止 Bridge、将备份移回 .muserquest，再用 --trust-existing-state 重新导入。")
 	}
 	if trackedConfig {
-		fmt.Println("注意：仓库跟踪了 .muserquest/config.json。其中的 agent_commands 与 worker_sandbox 将被忽略；")
+		fmt.Println("注意：仓库跟踪了 .muserquest/config.json。其中的 agent_commands、worker_sandbox 与 worker_sandbox_command 将被忽略；")
 		fmt.Println("如需项目级自定义 Worker 或沙箱设置，请取消跟踪该文件，或把命令放到全局 ~/.muserquest/config.json。")
 	}
 	probe := loadProjectConfigRaw(project)
@@ -1008,6 +1022,11 @@ func cmdInit(o initOptions) int {
 	ensureGitignore(project)
 
 	cfg := loadProjectConfigRaw(project)
+	if !wasRegistered && getString(cfg, "worker_sandbox", "") == "" {
+		// New projects use strict isolation by default. Existing projects
+		// keep their stored/default mode until the user opts in.
+		cfg["worker_sandbox"] = "required"
+	}
 	cfg["project_name"] = name
 	cfg["agent"] = agent
 	cfg["default_model"] = model
@@ -1048,13 +1067,23 @@ func cmdInit(o initOptions) int {
 		}
 	}
 
+	pmToken, pmGenerated, err := ensurePMAuthOnInit(project, !wasRegistered)
+	if err != nil {
+		fmt.Println("PM 请求认证初始化失败：", err)
+		return 1
+	}
 	registerProject(project)
 	fmt.Println("\n项目已导入 MuserQuest")
 	fmt.Printf("本地目录：%s\n", project)
 	fmt.Printf("执行 Agent：%s\n", agent)
 	fmt.Printf("默认模型：%s\n", model)
 	fmt.Printf("默认分支：%s\n", o.baseBranch)
+	fmt.Printf("Worker 隔离：%s\n", workerIsolationSummary(cfg))
 	fmt.Println("下一步：对 MuserQuest 说 /muserquest + 需求；或用 muserquest enqueue 添加任务。纯本地 JSON + Git。")
+	if pmGenerated {
+		fmt.Println()
+		printPMAuthToken(project, pmToken)
+	}
 	return 0
 }
 
@@ -2955,13 +2984,13 @@ func cmdService(action string) int {
 // ---- CLI parsing ----
 
 const mainHelp = `usage: muserquest [-h] [--version]
-                  {setup,doctor,init,enqueue,run-once,bridge,service,monitor,models,review,cancel,merge,cost,callback,quarantine}
+                  {setup,doctor,init,enqueue,run-once,bridge,service,monitor,models,review,cancel,merge,cost,callback,pm,quarantine}
                   ...
 
 MuserQuest Bridge
 
 positional arguments:
-  {setup,doctor,init,enqueue,run-once,bridge,service,monitor,models,review,cancel,merge,cost,callback,quarantine}
+  {setup,doctor,init,enqueue,run-once,bridge,service,monitor,models,review,cancel,merge,cost,callback,pm,quarantine}
     setup               选择 Agent 并检查依赖
     doctor              检查 Git 与所选 Worker
     init                指定/创建本地项目目录并导入 MuserQuest
@@ -2976,6 +3005,7 @@ positional arguments:
     merge               审查通过后合并任务分支到默认分支
     cost                成本账本：按任务/模型汇总耗时与 token
     callback            任务完成邮件唤醒配置与测试
+    pm                  管理 PM 请求认证令牌
     quarantine          查看、清理或恢复隔离的项目状态
 
 options:
@@ -3134,6 +3164,21 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
+`,
+	"pm": `usage: muserquest pm [-h] {token,status} ...
+
+PM 请求认证：
+  token    生成并显示新的 PM 请求令牌（会立即轮换旧令牌）
+  status   查看项目是否已配置 PM 请求认证
+
+positional arguments:
+  {token,status}
+
+options:
+  -h, --help            show this help message and exit
+
+  pm token project
+  pm status project
 `,
 	"quarantine": `usage: muserquest quarantine [-h] {list,clean,restore} ...
 
@@ -3379,6 +3424,36 @@ func run(args []string) int {
 			return fail(fmt.Errorf("models 需要一个项目路径"))
 		}
 		return cmdModels(p.positional[0], p.bools["json"])
+	case "pm":
+		if len(rest) == 0 {
+			fmt.Fprint(os.Stderr, subHelp["pm"])
+			return 2
+		}
+		action := rest[0]
+		pmArgs := rest[1:]
+		switch action {
+		case "token":
+			p, err := parseFlags(pmArgs, map[string]flagSpec{})
+			if err != nil {
+				return fail(err)
+			}
+			if len(p.positional) != 1 {
+				return fail(fmt.Errorf("pm token 需要一个项目路径"))
+			}
+			return cmdPMToken(p.positional[0])
+		case "status":
+			p, err := parseFlags(pmArgs, map[string]flagSpec{})
+			if err != nil {
+				return fail(err)
+			}
+			if len(p.positional) != 1 {
+				return fail(fmt.Errorf("pm status 需要一个项目路径"))
+			}
+			return cmdPMStatus(p.positional[0])
+		default:
+			fmt.Fprint(os.Stderr, subHelp["pm"])
+			return 2
+		}
 	case "quarantine":
 		if len(rest) == 0 {
 			fmt.Fprint(os.Stderr, subHelp["quarantine"])

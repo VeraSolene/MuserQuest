@@ -15,7 +15,7 @@
 - 拒绝时可加 `--rework` 自动生成返工任务（最多 3 轮，继承范围与验收命令）；原任务保持 `rejected`。
 - 只有 `approved`、验收通过、无范围违规且审批后代码未变化的任务才能 `merge`；合并冲突不会留下半合并状态。
 - 依赖任务必须先合并；被拒绝依赖的返工链合并后也会解锁下游。返工链失败则下游进入 `blocked`；每次领取会重新检查依赖，返工链恢复或合并后自动回到队列，也可取消后重新派工。
-- 项目侧聊可通过 `.muserquest/pm/requests/` 的 `dispatch` / `review` / `merge` 请求执行同一套流程，见 `docs/PM_PROTOCOL.md`。
+- 项目侧聊可通过 `.muserquest/pm/requests/` 的 `dispatch` / `review` / `merge` / `cancel` 请求执行同一套流程；每个请求必须带用户提供的项目 PM 令牌 `auth`，见 `docs/PM_PROTOCOL.md`。
 
 ## 模型路由（Codex 默认档位；其他 Worker 按定位选择）
 - CLI 型强模型（Codex/Claude/Gemini）：复杂、跨文件、高风险任务。
@@ -31,4 +31,4 @@
 升级规则：失败两次才升一档；每个任务有超时、验收命令和预算，超限回 MuserQuest 重新评估。
 
 ## 并行规则
-只有互不依赖、文件范围不重叠的任务才并行。默认最多 2 个 Worker。每个任务独立分支和 worktree，审查通过后才合并 main。macOS 上默认对 Codex/OpenCode 的 Worker 与验收命令额外启用定向写入隔离，阻止修改当前/已注册项目状态和 `MUSERQUEST_HOME`；这不是完整桌面沙箱，其他平台或 Worker 默认无同等隔离。
+只有互不依赖、文件范围不重叠的任务才并行。默认最多 2 个 Worker。每个任务独立分支和 worktree，审查通过后才合并 main。新项目默认 `worker_sandbox=required`：macOS 对所有 Worker 与验收命令使用 `sandbox-exec`，Linux 使用 `bubblewrap`，Windows 与其他平台必须配置 `worker_sandbox_command` 接入容器/VM，否则任务被拒绝。已有项目不会自动升级；这不是完整系统沙箱，网络通常仍可用。

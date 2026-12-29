@@ -90,6 +90,30 @@ func TestInitQuarantinesUntrustedImportedState(t *testing.T) {
 	}
 }
 
+func TestNewProjectDefaultsToRequiredIsolation(t *testing.T) {
+	env := testEnv(t)
+	project := filepath.Join(t.TempDir(), "StrictDefault")
+	if out, code := runCLI(t, env, "init", project, "--agent", "codex", "--model", "gpt-6.2-sol"); code != 0 {
+		t.Fatalf("init code=%d out=%s", code, out)
+	}
+	cfgPath := filepath.Join(project, ".muserquest", "config.json")
+	cfg, _ := readJSON(cfgPath, jsonMap{}).(jsonMap)
+	if got := getString(cfg, "worker_sandbox", ""); got != "required" {
+		t.Fatalf("new project worker_sandbox=%q want required", got)
+	}
+	cfg["worker_sandbox"] = "auto"
+	if err := writeJSON(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := runCLI(t, env, "init", project, "--agent", "codex", "--model", "gpt-6.2-sol"); code != 0 {
+		t.Fatalf("re-init code=%d out=%s", code, out)
+	}
+	cfg, _ = readJSON(cfgPath, jsonMap{}).(jsonMap)
+	if got := getString(cfg, "worker_sandbox", ""); got != "auto" {
+		t.Fatalf("existing project mode overwritten: %q", got)
+	}
+}
+
 func TestReinitRegisteredProjectKeepsLocalState(t *testing.T) {
 	env := testEnv(t)
 	project := filepath.Join(t.TempDir(), "Registered")

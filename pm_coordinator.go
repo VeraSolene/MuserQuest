@@ -166,6 +166,26 @@ func processPMRequests(project string) int {
 			continue
 		}
 		action := getString(raw, "action", "")
+		auth := getString(raw, "auth", "")
+		// The auth field is a bearer secret. Remove it before the request
+		// is archived, retried or handled so processed requests, review
+		// packets and logs never retain it.
+		delete(raw, "auth")
+		if err := writeJSON(claimPath, raw); err != nil {
+			// Do not leave a claimed file containing the secret behind.
+			_ = os.Remove(claimPath)
+			fmt.Fprintf(os.Stderr, "无法脱敏 PM 请求 %s：%v\n", base, err)
+			continue
+		}
+		if err := verifyPMAuth(project, auth); err != nil {
+			resp := pmResponse(id, action, "error", err.Error(), nil)
+			if err := writeJSON(respPath, resp); err != nil {
+				continue
+			}
+			_ = os.Rename(claimPath, filepath.Join(pmProcessedDir(project), base))
+			processed++
+			continue
+		}
 		result, err := handlePMRequest(project, id, action, raw)
 		status := "ok"
 		message := "ok"

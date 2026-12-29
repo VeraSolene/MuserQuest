@@ -48,7 +48,9 @@ MuserQuest 是本地优先的编码 Agent 项目管理工作流。你描述目�
 
 Worker 均以 CLI 方式执行，并需按各自官方流程完成登录。模型由对应 CLI 管理；创建项目时可以从已安装 Worker 的模型目录中选择默认模型，也可以为单个任务覆盖 Worker 和模型。
 
-Claude Code 以 `acceptEdits` 权限模式非交互运行，自动批准文件编辑；其他工具权限由用户级 Claude Code 设置决定。项目级 hooks 和 MCP 配置不会加载。新项目默认忽略 `.muserquest/config.json`；项目级 `agent_commands` 与 `worker_sandbox` 只在它未被 Git 跟踪时生效。需要共享的自定义 Worker 请放在全局配置。
+Claude Code 以 `acceptEdits` 权限模式非交互运行，自动批准文件编辑；其他工具权限由用户级 Claude Code 设置决定。项目级 hooks 和 MCP 配置不会加载。新项目默认忽略 `.muserquest/config.json`；项目级 `agent_commands`、`worker_sandbox` 与 `worker_sandbox_command` 只在它未被 Git 跟踪时生效。需要共享的自定义 Worker 请放在全局配置。
+
+新项目默认启用严格 Worker 隔离（`worker_sandbox=required`）：macOS 使用 `sandbox-exec`，Linux 使用 `bubblewrap`（`bwrap`），Windows 和其他平台需要配置 `worker_sandbox_command` 接入外部容器/VM。无法建立隔离时任务会被拒绝。
 
 ## 安装
 
@@ -82,7 +84,7 @@ muserquest init ~/muserquest/projects/MyApp
 muserquest service install
 ```
 
-`init` 会交互选择默认 Worker 与模型，并创建本地 Git 仓库及项目状态。如果目标目录尚未在本机注册且已有 `.muserquest`，`init` 会先把旧状态隔离到 `.muserquest.imported-<时间>`，再使用全新状态；确认可信时显式传入 `--trust-existing-state`。随后直接对 MuserQuest 说：
+`init` 会交互选择默认 Worker 与模型，并创建本地 Git 仓库及项目状态。如果目标目录尚未在本机注册且已有 `.muserquest`，`init` 会先把旧状态隔离到 `.muserquest.imported-<时间>`，再使用全新状态；确认可信时显式传入 `--trust-existing-state`。初始化还会生成只显示一次的 PM 请求令牌；把它交给项目侧聊，PM 请求需要通过 `auth` 字段认证。丢失令牌后用 `muserquest pm token <project>` 轮换。随后直接对 MuserQuest 说：
 
 ```text
 /muserquest 我想开发……
@@ -120,18 +122,20 @@ muserquest cost ~/muserquest/projects/MyApp
 - `merge`：合并已批准的任务
 - `cancel`：取消排队、阻塞或运行中的任务
 
-Bridge 负责校验状态机、范围和代码指纹，并生成 `status.json` 与审查包。项目侧聊不直接修改队列、结果或 worktree。
+Bridge 负责校验认证、状态机、范围和代码指纹，并生成 `status.json` 与审查包。项目侧聊不直接修改队列、结果或 worktree。每个 PM 请求顶层必须包含用户提供的 `auth` 令牌；Bridge 只保存令牌哈希，并在处理前移除该字段，归档请求和响应都不会保留令牌。`muserquest pm status <project>` 查看是否已配置；`muserquest pm token <project>` 轮换令牌。
 
 ## 安全模型
 
 - 所有任务在独立 Git worktree 中执行；审核通过前不会改动默认分支。
 - Bridge 从任务起始提交计算全部改动（包括 Worker 自行提交的内容），强制执行 `allowed_paths`、验收命令、范围检查和合并前复核。
 - 批准会绑定代码指纹；批准后代码变化会使审批失效。
-- 未注册目录里已有的 `.muserquest` 默认整体隔离；仓库通过 Git 跟踪的队列任务和 PM 请求会被隔离且不会执行。被跟踪的项目 `agent_commands` / `worker_sandbox` 不生效。
+- 未注册目录里已有的 `.muserquest` 默认整体隔离；仓库通过 Git 跟踪的队列任务和 PM 请求会被隔离且不会执行。被跟踪的项目 `agent_commands` / `worker_sandbox` / `worker_sandbox_command` 不生效。
 - `forbidden` 只写入 Worker prompt，不会被强制拦截；需要强制限制时使用 `allowed_paths`。
-- macOS 上，Codex CLI 与 OpenCode 的 Worker 及验收命令默认使用 `sandbox-exec`：阻止写入项目根、其他已注册项目和 `MUSERQUEST_HOME`，阻止读取 `MUSERQUEST_HOME`，并阻止写入 shell 启动文件、`~/.local/bin` 和 LaunchAgents。Codex 的内部 `workspace-write` 沙箱由外层替代；除上述限制外，其他路径的读写和网络仍开放。可通过 `worker_sandbox` 显式调整。
-- 任务文件、验收命令和 PM 请求都等同于本机代码执行权限。PM 请求没有身份认证；未隔离的 Worker 也能写项目文件。只运行来源可信的任务，不要把密码、令牌或私钥写入请求、prompt 或日志。
-- 该隔离不是完整系统沙箱；Linux、Windows 以及其他 Worker 默认没有同等保护。处理不受信任的代码时，请使用容器、虚拟机或独立系统账号。
+- 新项目默认 `worker_sandbox=required`：macOS 所有 Worker 使用 `sandbox-exec`；Linux 使用 `bubblewrap`；Windows 和其他平台必须配置 `worker_sandbox_command`（容器/VM 包装器）。已有项目保留原有默认值，可手动改为 `required`。
+- macOS 的严格隔离阻止写入项目根、其他已注册项目、`MUSERQUEST_HOME`、shell 启动文件、`~/.local/bin` 和 LaunchAgents；阻止读取项目状态（当前 worktree 与其私有 Git 目录除外）、其他已注册项目、`MUSERQUEST_HOME` 和常见本机凭据目录。Codex 的内部 `workspace-write` 沙箱由外层替代；网络和其他路径的读写仍开放。
+- Linux `bubblewrap` 以只读根挂载启动，仅工作树、私有 Git 目录和必要的 Worker 状态目录可写，并隐藏 MuserQuest 状态、其他项目和常见凭据目录。外部隔离命令的行为由用户提供的容器/VM 包装器负责。
+- 任务文件、验收命令和 PM 请求都等同于本机代码执行权限。PM 请求现在需要项目令牌认证；令牌由用户交给项目侧聊，Bridge 只保存哈希。未启用严格隔离的 Worker 仍可能读取项目文件，因此严格隔离与请求认证需要同时使用。只运行来源可信的任务，不要把令牌、密码、私钥写入仓库、任务、日志或公开聊天。
+- 严格隔离不是完整系统沙箱：网络一般仍可用；`worker_sandbox=auto` 的旧项目不会自动升级为严格隔离。处理不受信任的代码时，请使用容器、虚拟机或独立系统账号。
 - 安装脚本的 SHA256 校验和与二进制来自同一发布源，只用于校验下载一致性；当前发布物没有独立签名。
 
 ## 文档

@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- PM 请求认证：每个 PM 请求顶层必须带项目 PM 令牌 `auth`。`init` 为新项目生成令牌并只显示一次，Bridge 只在 `MUSERQUEST_HOME/pm-auth/` 保存 SHA-256 哈希；处理前删除 `auth`，归档请求、响应和审查材料都不保留令牌；无效或缺失认证返回 `error` 且不执行动作。新增 `muserquest pm token <project>` 轮换令牌和 `muserquest pm status <project>` 查看配置；已注册项目重新 `init` 不轮换令牌。
+- 严格 Worker 隔离：新项目默认 `worker_sandbox=required`。macOS 对所有 Worker 及验收命令使用 `sandbox-exec`，并扩展为阻止读取当前项目状态、其他注册项目、`MUSERQUEST_HOME` 和常见凭据目录；Linux 使用 `bubblewrap`（只读根，仅工作树、私有 Git 目录和必要 Worker 状态可写，并隐藏 MuserQuest 状态、其他项目和凭据目录）；Windows 与其他平台必须配置 `worker_sandbox_command` 接入外部容器/VM，否则任务被拒绝。外部命令支持 `{worktree}`、`{project}`、`{gitdir}`、`{muserquest_home}`、`{user_home}` 占位符。已有项目保留 `auto`/`off`，不会自动升级。
+- 隔离管理字段：`worker_sandbox`、`worker_sandbox_command` 与 `agent_commands` 一样，仅在项目配置文件未被 Git 跟踪时生效；全局配置支持 `worker_sandbox_command`。`init` 输出当前 Worker 隔离摘要。
 - 导入隔离：`init` 对尚未在本机注册的目录默认把已有 `.muserquest` 隔离到 `.muserquest.imported-<时间>`，避免执行仓库带入的配置、任务或 PM 请求；`--trust-existing-state` 才能显式保留。新项目默认忽略 `.muserquest/config.json`；被 Git 跟踪的队列任务和 PM 请求会被隔离，项目配置中的 `agent_commands` / `worker_sandbox` 仅在 `.muserquest/config.json` 未被 Git 跟踪时生效。
 - 提交范围校验：任务记录起始提交 `base_commit`；完成时、结果摘要和合并前复核都从该提交计算改动，覆盖 Worker 自行提交的内容。验收失败、取消或超时结果也报告实际改动，任务提示明确要求 Worker 不自行 commit。
 - Claude Code 非交互运行显式使用 `--permission-mode acceptEdits`、`--setting-sources user` 和 `--strict-mcp-config`，修复 Worker 可能无法编辑文件的问题，并避免加载仓库自带的 hooks/MCP。
@@ -10,6 +13,7 @@
 - 隔离状态管理：新增 `muserquest quarantine list/clean/restore`；清理和恢复都需要显式 `--yes`，恢复前拒绝存在运行中任务或处理中 PM 请求的项目，并把当前状态保留为 `.muserquest.replaced-<时间>`。
 - Windows 集成覆盖：新增 cmd.exe Worker 执行、验收、审查、合并和运行中取消测试；CI 同时上传 Linux coverage 工件并输出覆盖率摘要。
 - 官网清理：移除邀请码、资讯、教程、旧 Product 等组件与页面，只构建 `/`、`/en/`、`/docs/`、`/en/docs/`；删除旧社区 Pages Functions，旧社区路径继续由 `_redirects` 301 到首页，未知路径和旧 API 返回 404。
+- 认证与隔离测试：覆盖令牌生成/不轮换/轮换、缺失和错误认证拒绝、归档与响应脱敏、严格模式默认值和旧项目保留、macOS 读取逃逸、外部包装器以及 Windows `required` 无外部命令拒绝；CI 在 Ubuntu 安装 bubblewrap 运行 Linux 隔离测试。
 - 新增导入隔离、被跟踪的配置/任务/PM 请求、Worker 自行提交、合并前范围复核、中断恢复、Claude 参数和沙箱策略的回归测试；README、教程、PM 协议与命令审计同步更新。
 
 ## 0.10.1 - 2026-12-28

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -30,10 +32,30 @@ func writePMRequest(t *testing.T, project, id string, request jsonMap) {
 	if _, ok := request["api_version"]; !ok {
 		request["api_version"] = 1
 	}
+	if _, ok := request["auth"]; !ok {
+		request["auth"] = ensureTestPMAuth(t, project)
+	}
 	path := filepath.Join(pmRequestsDir(project), id+".json")
 	if err := writeJSON(path, request); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func testPMAuthToken(project string) string {
+	sum := sha256.Sum256([]byte("test-pm-auth:" + absPath(project)))
+	return hex.EncodeToString(sum[:])
+}
+
+func ensureTestPMAuth(t *testing.T, project string) string {
+	t.Helper()
+	if os.Getenv("MUSERQUEST_HOME") == "" {
+		t.Fatal("test PM auth requires MUSERQUEST_HOME")
+	}
+	token := testPMAuthToken(project)
+	if err := savePMAuthHash(project, token); err != nil {
+		t.Fatal(err)
+	}
+	return token
 }
 
 func readPMResponse(t *testing.T, project, id string) jsonMap {

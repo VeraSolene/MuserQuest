@@ -541,6 +541,7 @@ func initFakeProject(t *testing.T, env []string, script string) string {
 	cfgPath := filepath.Join(project, ".muserquest", "config.json")
 	cfg, _ := readJSON(cfgPath, jsonMap{}).(jsonMap)
 	cfg["agent_commands"] = jsonMap{"fake": []any{"sh", "-c", script}}
+	cfg["worker_sandbox"] = "off"
 	if err := writeJSON(cfgPath, cfg); err != nil {
 		t.Fatal(err)
 	}

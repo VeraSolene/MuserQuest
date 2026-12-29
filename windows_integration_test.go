@@ -19,6 +19,7 @@ func initWindowsFakeProject(t *testing.T, env []string, command []any) string {
 	cfgPath := filepath.Join(project, ".muserquest", "config.json")
 	cfg, _ := readJSON(cfgPath, jsonMap{}).(jsonMap)
 	cfg["agent_commands"] = jsonMap{"winfake": command}
+	cfg["worker_sandbox"] = "off"
 	if err := writeJSON(cfgPath, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -106,5 +107,39 @@ func TestWindowsCancelRunningWorker(t *testing.T) {
 	}
 	if !fileExists(filepath.Join(project, ".muserquest", "logs", id+".log")) {
 		t.Fatal("log must be kept after cancel")
+	}
+}
+
+func TestWindowsRequiredIsolationNeedsExternalCommand(t *testing.T) {
+	env := testEnv(t)
+	project := filepath.Join(t.TempDir(), "WindowsStrict")
+	if out, code := runCLI(t, env, "init", project, "--agent", "codex", "--model", "gpt-6.2-sol"); code != 0 {
+		t.Fatalf("init code=%d out=%s", code, out)
+	}
+	cfgPath := filepath.Join(project, ".muserquest", "config.json")
+	cfg, _ := readJSON(cfgPath, jsonMap{}).(jsonMap)
+	if getString(cfg, "worker_sandbox", "") != "required" {
+		t.Fatalf("new Windows project worker_sandbox=%q want required", getString(cfg, "worker_sandbox", ""))
+	}
+	cfg["agent_commands"] = jsonMap{"winfake": []any{"cmd.exe", "/c", "echo should-not-run> UNSAFE.txt"}}
+	if err := writeJSON(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	out, code := runCLI(t, env, "enqueue", project,
+		"--title", "strict windows task", "--prompt", "must be refused",
+		"--agent", "winfake", "--model", "win-model")
+	if code != 0 {
+		t.Fatalf("enqueue code=%d out=%s", code, out)
+	}
+	out, code = runCLI(t, env, "run-once", project)
+	if code == 0 {
+		t.Fatalf("strict Windows task without external isolation must fail: %s", out)
+	}
+	result := resultFromCLI(t, out)
+	if result.Status != "failed" || !strings.Contains(result.Error, "worker_sandbox") {
+		t.Fatalf("unexpected strict result: status=%s error=%s", result.Status, result.Error)
+	}
+	if fileExists(filepath.Join(project, "UNSAFE.txt")) {
+		t.Fatal("unsandboxed worker executed despite required isolation")
 	}
 }
