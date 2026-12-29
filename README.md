@@ -155,7 +155,7 @@ Bridge 负责校验认证、状态机、范围和代码指纹，并生成 `statu
 - 任务文件、验收命令和 PM 请求都等同于本机代码执行权限。PM 请求现在需要项目令牌认证；令牌由用户交给项目侧聊，Bridge 只保存哈希。未启用严格隔离的 Worker 仍可能读取项目文件，因此严格隔离与请求认证需要同时使用。只运行来源可信的任务，不要把令牌、密码、私钥写入仓库、任务、日志或公开聊天。
 - 严格隔离不是完整系统沙箱：网络一般仍可用；`worker_sandbox=auto` 的旧项目不会自动升级为严格隔离。处理不受信任的代码时，请使用容器、虚拟机或独立系统账号。
 - `.muserquest` 及其状态子目录、事件/日志/沙箱状态文件如果是符号链接或其他非普通对象，命令会拒绝使用，不会跟随写入项目外；Git 状态或 diff 失败时任务标记为失败，审查与合并也会拒绝，不再把失败回退成“没有改动”。
-- 后续 Release 的资产会在 GitHub Actions 中生成构建来源证明（Sigstore/GitHub artifact attestations），可用 `gh attestation verify <文件> --repo VeraSolene/MuserQuest` 校验。安装脚本的 SHA256 校验和与二进制来自同一发布流程，只校验下载一致性，不能替代来源证明；Apple Developer ID 和 Windows 代码签名仍未启用。
+- 从 v0.10.2 起，Release 资产会在 GitHub Actions 中生成构建来源证明（Sigstore/GitHub artifact attestations），可用 `gh attestation verify <文件> --repo VeraSolene/MuserQuest` 校验。安装脚本的 SHA256 校验和与二进制来自同一发布流程，只校验下载一致性，不能替代来源证明；Apple Developer ID 和 Windows 代码签名仍未启用。
 
 ## 文档
 

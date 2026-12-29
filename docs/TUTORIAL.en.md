@@ -51,7 +51,7 @@ irm https://muser.quest/install.ps1 | iex
 
 The installers select the platform binary, verify its SHA256 against the published checksum file, and install MuserQuest. The installer creates the workspace (`~/muserquest` by default; override with `MUSERQUEST_WORKSPACE`) and, when interactive, offers to open Muse so you can authorize only that workspace.
 
-Future release assets carry GitHub artifact attestations (Sigstore build provenance). To verify a downloaded binary or archive with GitHub CLI:
+Starting with v0.10.2, release assets carry GitHub artifact attestations (Sigstore build provenance). To verify a downloaded binary or archive with GitHub CLI:
 
 ```bash
 gh attestation verify <file> --repo VeraSolene/MuserQuest

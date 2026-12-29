@@ -122,7 +122,7 @@ PM Coordinator 是 Bridge 内的项目级文件协议。项目侧聊（例如被
 
 安装脚本会创建顶层工作目录 `~/muserquest`（可用 `MUSERQUEST_WORKSPACE` 覆盖）；全新或空目录同时创建 `projects/`，已有目录内容不会被覆盖。安装末尾会显示 Muse 授权目录步骤：打开 Muse 的 `Settings → File system access → Allowed folders → Add folder`，选择 `~/muserquest`。macOS 交互安装可选择立即打开 Muse 完成该步骤；`--yes`/非交互模式只打印指引，不会修改 Muse 设置；`MUSERQUEST_SKIP_MUSE_AUTH=1` 可跳过本次引导。实际授权仍需在 Muse 的目录选择器中由用户确认。
 
-后续 Release 的资产附带 GitHub artifact attestation（Sigstore 构建来源证明）。需要独立核对来源时，下载资产后运行：
+从 v0.10.2 起，Release 资产附带 GitHub artifact attestation（Sigstore 构建来源证明）。需要独立核对来源时，下载资产后运行：
 
 ```bash
 gh attestation verify <下载的文件> --repo VeraSolene/MuserQuest
@@ -225,7 +225,7 @@ muserquest doctor
 
 ```text
 MuserQuest 环境检查（https://muser.quest）
-操作系统：macOS arm64 / MuserQuest 0.10.1
+操作系统：macOS arm64 / MuserQuest 0.10.2
 默认执行 Worker：codex
 ✓ Git：git version ...
 可用 Worker（muserquest setup --agent <名称> 选择）：

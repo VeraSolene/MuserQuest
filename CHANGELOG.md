@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.2 - 2026-12-29
 - Codex 沙箱策略明确为“外层替代”：当 MuserQuest 外部隔离启用时，Codex 自身的 read-only/workspace-write 沙箱不再嵌套。`codexExternalSandboxArgs` 会替换 `--sandbox`/`-s` 的分离、等号形式及不同模式，缺少沙箱参数时在 `exec` 子命令后补 `--sandbox danger-full-access`；显式 bypass 参数被尊重。Codex app-server 的 `thread/start` 继续使用 `danger-full-access`，外层 `sandbox-exec`/`bwrap`/外部容器是唯一策略。新增参数转换测试。
 - 双语 CLI：新增 `MUSERQUEST_LANG`（`zh` 默认、`en`、`auto` 跟随系统 locale）和全局 `config.json` 的 `language` 设置，环境变量优先。CLI 帮助、错误、状态、提示、生成的邮件/通知和 Worker prompt 都通过统一消息目录输出英文；`init` 在英文模式下选择 `templates/en/` 的英文项目模板，中文模板继续保留。中文原文仍是默认回退和规范键，已有中文 CLI 行为保留。已保存的任务/结果/PM 文件不追溯改写，状态与动作标识保持英文稳定值。
 - 英文文档：新增 [docs/TUTORIAL.en.md](docs/TUTORIAL.en.md)、[docs/PM_PROTOCOL.en.md](docs/PM_PROTOCOL.en.md)、[docs/WORKFLOW.en.md](docs/WORKFLOW.en.md)、[docs/WORKER_MONITORING.en.md](docs/WORKER_MONITORING.en.md)、[SECURITY.en.md](SECURITY.en.md) 与 [skills/muserquest/SKILL.en.md](skills/muserquest/SKILL.en.md)，README/教程/PM 协议补充中英文互链；新增 CLI 语言、Codex 外层沙箱策略和英文配置说明。中文文档继续保留并作为完整版本。
