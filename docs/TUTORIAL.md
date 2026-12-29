@@ -704,7 +704,7 @@ muserquest cost ~/muserquest/projects/MyApp
 
 需要让项目侧聊按任务选择 Worker 或模型时，先运行 `muserquest models <project>`。它会探测已安装 Worker 的模型并写入 `.muserquest/pm/models.json`；`--json` 同时把完整目录打印到标准输出。该命令不会由 Bridge 自动执行，因此目录可能过时，`generated_at`、`complete` 和 `discovery_error` 必须一起看。模型出现在目录里只说明 CLI 报告可见，不代表当前账号一定有权使用。
 
-每个请求顶层必须带用户提供的项目 PM 令牌 `auth`。`init` 只显示一次原始令牌，Bridge 只保存 SHA-256 哈希；令牌缺失或错误时请求会得到 `error` 响应且不执行动作。`muserquest pm status <project>` 查看是否已配置；`muserquest pm token <project>` 显示新令牌并立即轮换旧令牌。派工请求示例（文件保存为 `.muserquest/pm/requests/req-001.json`）：
+每个请求顶层必须带用户提供的项目 PM 令牌 `auth`。`init` 只显示一次原始令牌，Bridge 只保存 SHA-256 哈希；令牌缺失或错误时请求会得到 `error` 响应且不执行动作。`muserquest pm status <project>` 查看是否已配置；`muserquest pm token <project>` 显示新令牌并立即轮换旧令牌。已有项目升级后如果 `pm status` 显示未配置，先运行 `pm token` 或重新 `init` 生成令牌，再交给项目侧聊；否则所有 PM 请求都会因缺少有效令牌被拒绝。派工请求示例（文件保存为 `.muserquest/pm/requests/req-001.json`）：
 
 ```json
 {

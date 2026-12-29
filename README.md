@@ -122,7 +122,7 @@ muserquest cost ~/muserquest/projects/MyApp
 - `merge`：合并已批准的任务
 - `cancel`：取消排队、阻塞或运行中的任务
 
-Bridge 负责校验认证、状态机、范围和代码指纹，并生成 `status.json` 与审查包。项目侧聊不直接修改队列、结果或 worktree。每个 PM 请求顶层必须包含用户提供的 `auth` 令牌；Bridge 只保存令牌哈希，并在处理前移除该字段，归档请求和响应都不会保留令牌。`muserquest pm status <project>` 查看是否已配置；`muserquest pm token <project>` 轮换令牌。
+Bridge 负责校验认证、状态机、范围和代码指纹，并生成 `status.json` 与审查包。项目侧聊不直接修改队列、结果或 worktree。每个 PM 请求顶层必须包含用户提供的 `auth` 令牌；Bridge 只保存令牌哈希，并在处理前移除该字段，归档请求和响应都不会保留令牌。`muserquest pm status <project>` 查看是否已配置；`muserquest pm token <project>` 轮换令牌。升级已有项目后若尚未配置令牌，先运行 `muserquest pm token <project>`（或重新 `init`）生成并交给项目侧聊，否则 PM 请求会被拒绝。
 
 ## 安全模型
 

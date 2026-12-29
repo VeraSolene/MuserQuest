@@ -122,7 +122,7 @@ Project initialization creates `.muserquest/pm/`. After the workspace is authori
 - `merge`: merge an approved task
 - `cancel`: cancel a queued, blocked or running task
 
-Bridge validates authentication, state machine, scope and code fingerprint, then writes `status.json` and review packets. The side chat never edits queues, results or worktrees directly. Every PM request must include the user-provided `auth` token at the top level; Bridge stores only its hash and removes the field before handling, so archived requests and responses never retain the token. Use `muserquest pm status <project>` to check whether authentication is configured and `muserquest pm token <project>` to rotate the token.
+Bridge validates authentication, state machine, scope and code fingerprint, then writes `status.json` and review packets. The side chat never edits queues, results or worktrees directly. Every PM request must include the user-provided `auth` token at the top level; Bridge stores only its hash and removes the field before handling, so archived requests and responses never retain the token. Use `muserquest pm status <project>` to check whether authentication is configured and `muserquest pm token <project>` to rotate the token. After upgrading an existing project, generate a token with `muserquest pm token <project>` (or re-run `init`) if none is configured, then give it to the side chat; PM requests are refused otherwise.
 
 ## Security model
 

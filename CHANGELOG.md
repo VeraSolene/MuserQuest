@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- PM 请求认证：每个 PM 请求顶层必须带项目 PM 令牌 `auth`。`init` 为新项目生成令牌并只显示一次，Bridge 只在 `MUSERQUEST_HOME/pm-auth/` 保存 SHA-256 哈希；处理前删除 `auth`，归档请求、响应和审查材料都不保留令牌；无效或缺失认证返回 `error` 且不执行动作。新增 `muserquest pm token <project>` 轮换令牌和 `muserquest pm status <project>` 查看配置；已注册项目重新 `init` 不轮换令牌。
+- PM 请求认证：每个 PM 请求顶层必须带项目 PM 令牌 `auth`。`init` 为新项目生成令牌并只显示一次，Bridge 只在 `MUSERQUEST_HOME/pm-auth/` 保存 SHA-256 哈希；处理前删除 `auth`，归档请求、响应和审查材料都不保留令牌；无效或缺失认证返回 `error` 且不执行动作。新增 `muserquest pm token <project>` 轮换令牌和 `muserquest pm status <project>` 查看配置；已注册项目重新 `init` 不轮换令牌，升级后尚未配置令牌的已有项目需要生成一次。
 - 严格 Worker 隔离：新项目默认 `worker_sandbox=required`。macOS 对所有 Worker 及验收命令使用 `sandbox-exec`，并扩展为阻止读取当前项目状态、其他注册项目、`MUSERQUEST_HOME` 和常见凭据目录；Linux 使用 `bubblewrap`（只读根，仅工作树、私有 Git 目录和必要 Worker 状态可写，并隐藏 MuserQuest 状态、其他项目和凭据目录）；Windows 与其他平台必须配置 `worker_sandbox_command` 接入外部容器/VM，否则任务被拒绝。外部命令支持 `{worktree}`、`{project}`、`{gitdir}`、`{muserquest_home}`、`{user_home}` 占位符。已有项目保留 `auto`/`off`，不会自动升级。
 - 隔离管理字段：`worker_sandbox`、`worker_sandbox_command` 与 `agent_commands` 一样，仅在项目配置文件未被 Git 跟踪时生效；全局配置支持 `worker_sandbox_command`。`init` 输出当前 Worker 隔离摘要。
 - 导入隔离：`init` 对尚未在本机注册的目录默认把已有 `.muserquest` 隔离到 `.muserquest.imported-<时间>`，避免执行仓库带入的配置、任务或 PM 请求；`--trust-existing-state` 才能显式保留。新项目默认忽略 `.muserquest/config.json`；被 Git 跟踪的队列任务和 PM 请求会被隔离，项目配置中的 `agent_commands` / `worker_sandbox` 仅在 `.muserquest/config.json` 未被 Git 跟踪时生效。
