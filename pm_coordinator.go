@@ -132,6 +132,17 @@ func processPMRequests(project string) int {
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
+		// A repository must not be able to supply PM requests through
+		// Git. Those files are repository-controlled input; quarantine
+		// them instead of dispatching, approving or merging anything.
+		if isGitTracked(project, filepath.Join(".muserquest", "pm", "requests", base)) {
+			if dest, err := quarantineTrackedStateFile(project, reqPath, "pm-requests"); err == nil {
+				fmt.Fprintln(os.Stderr, stateQuarantineNotice("PM 请求", dest))
+			} else {
+				fmt.Fprintf(os.Stderr, "拒绝处理仓库跟踪的 PM 请求 %s（隔离失败：%v）\n", reqPath, err)
+			}
+			continue
+		}
 		id := strings.TrimSuffix(base, ".json")
 		if !validTaskID(id) {
 			continue

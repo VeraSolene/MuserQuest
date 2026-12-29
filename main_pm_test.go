@@ -66,6 +66,7 @@ func pmTaskView(t *testing.T, project, id string) jsonMap {
 func TestTaskStateMachineTransitions(t *testing.T) {
 	allowed := [][2]string{
 		{"", "queued"}, {"queued", "running"}, {"queued", "failed"}, {"running", "needs_review"},
+		{"running", "interrupted"},
 		{"needs_review", "approved"}, {"needs_review", "rejected"},
 		{"approved", "merged"}, {"approved", "rejected"},
 		{"queued", "blocked"}, {"blocked", "queued"}, {"blocked", "cancelled"},
@@ -78,13 +79,14 @@ func TestTaskStateMachineTransitions(t *testing.T) {
 	disallowed := [][2]string{
 		{"queued", "merged"}, {"needs_review", "merged"}, {"rejected", "approved"},
 		{"merged", "approved"}, {"failed", "running"}, {"approved", "running"},
+		{"interrupted", "running"},
 	}
 	for _, pair := range disallowed {
 		if validTransition(pair[0], pair[1]) {
 			t.Fatalf("transition %s -> %s must be rejected", pair[0], pair[1])
 		}
 	}
-	for _, status := range []string{"rejected", "merged", "failed", "cancelled", "acceptance_failed", "scope_violation"} {
+	for _, status := range []string{"rejected", "merged", "failed", "cancelled", "acceptance_failed", "scope_violation", "interrupted"} {
 		if !isTerminalStatus(status) {
 			t.Fatalf("%s should be terminal", status)
 		}

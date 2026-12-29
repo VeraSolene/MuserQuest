@@ -25,3 +25,26 @@ func killProcessGroup(pid int, force bool) error {
 	}
 	return exec.Command("taskkill", args...).Run()
 }
+
+// processAlive reports whether a PID currently exists. The limited-info
+// access right is enough to query the exit code without changing the
+// process. GetExitCodeProcess returns STILL_ACTIVE while it is running.
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	const (
+		processQueryLimitedInformation = 0x1000
+		stillActive                    = 259
+	)
+	h, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer syscall.CloseHandle(h)
+	var code uint32
+	if err := syscall.GetExitCodeProcess(h, &code); err != nil {
+		return false
+	}
+	return code == stillActive
+}

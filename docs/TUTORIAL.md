@@ -226,9 +226,11 @@ Worker 只支持 CLI 型，用户自己选；MuserQuest 本体只依赖 Git，�
 | `claude` | Claude Code（登录）；缺失时自动安装 | 已有 Claude 订阅 |
 | `gemini` | Gemini CLI（登录）；缺失时自动安装 | 已有 Gemini 账号 |
 | `opencode` | OpenCode（配置供应商）；缺失时自动安装 | 一个入口接 DeepSeek/GLM/Kimi/Qwen 等多家模型 |
-| 自定义 | 全局或项目 config 的 `agent_commands`（不自动安装） | 自有编码 Agent CLI |
+| 自定义 | 全局 config 或未被 Git 跟踪的项目 config 中的 `agent_commands`（不自动安装） | 自有编码 Agent CLI |
 
 CLI 型 Worker 自带文件工具，在 worktree 里直接改代码并跑测试。
+
+Claude Code Worker 以 `--permission-mode acceptEdits` 非交互运行，自动批准文件编辑；其他工具权限仍由用户级 Claude Code 设置决定。MuserQuest 同时传入 `--setting-sources user` 和 `--strict-mcp-config`，只加载用户级设置并忽略项目 `.mcp.json`，避免仓库自带的 hooks 或 MCP 服务进入 Worker 会话。使用前请确认本机 Claude Code 支持这些参数。
 
 选择未安装的内置 CLI 时，MuserQuest 会自动通过官方渠道安装：Codex / Gemini 使用 npm（Homebrew 可作回退），Claude Code 使用官方安装脚本（npm/Homebrew 回退；Windows 使用官方 PowerShell 安装脚本），OpenCode 使用官方安装脚本或 npm。npm 安装需要 Node.js/npm；自动安装完成后，Codex / Claude / Gemini 等仍需按厂商官方流程登录。自定义 CLI 不会被自动安装。设置 `MUSERQUEST_NO_AUTO_INSTALL=1` 可以禁用自动安装。
 
@@ -243,6 +245,8 @@ muserquest doctor           # 查看每个 Worker 是否就绪及来源
 ### 5.1 自定义 CLI Worker
 
 在全局 `~/.muserquest/config.json` 或项目 `.muserquest/config.json` 的 `agent_commands` 中配置命令模板（`{model}`/`{effort}`/`{prompt}` 占位符，prompt 无占位符时走 stdin）。全局配置的 Worker 可用于所有项目和 `setup` / `init` 的选择器；项目配置可覆盖全局同名 Worker。例如先全局配置再运行 `muserquest setup --agent <名称>`，或创建项目时直接选择。自定义 CLI 不会被自动安装，模型列表也可能无法自动发现，创建项目时可以选择以往使用过的模型名或手动输入。
+
+项目配置中的 `agent_commands` 与 `worker_sandbox` 只在 `.muserquest/config.json` 未被 Git 跟踪时生效。新项目会将该文件加入 `.gitignore`；这样远端仓库即使提交了同名配置，也不能注入 Worker 命令或关闭沙箱。需要共享的自定义 Worker 应放在全局配置。
 
 ---
 
@@ -291,7 +295,9 @@ muserquest init ~/muserquest/projects/MyApp \
 muserquest init /path/to/existing-project
 ```
 
-交互式运行会提示选择 Worker 和模型；已有配置会作为默认值显示。非交互运行可加 `--agent` 和 `--model`。如果目录已存在且非空，MuserQuest 只补充模板和配置，不覆盖已有文件。
+交互式运行会提示选择 Worker 和模型；已注册项目的本地配置会作为默认值显示。非交互运行可加 `--agent` 和 `--model`。如果目录已存在且非空，MuserQuest 只补充模板和配置，不覆盖其他已有文件。
+
+如果目录尚未在本机注册，但里面已有 `.muserquest`，`init` 默认会把整个目录隔离到 `.muserquest.imported-<时间>`，然后创建全新的项目状态；其中的 `config.json`、队列、PM 请求和 worktree 都不会被这次导入使用。备份会保留在项目目录中供检查，并加入 `.gitignore`。只有明确确认来源可信时，才使用 `--trust-existing-state` 保留原状态。被 Git 跟踪的队列任务和 PM 请求即使保留下来也会被 Bridge 隔离，不会执行。
 
 ### 6.3 初始化后生成什么
 
@@ -319,7 +325,7 @@ MyApp/
 
 运行时目录 `queue/`、`running/`、`results/`、`logs/`、`worktrees/` 默认加入 `.gitignore`，不会提交到仓库。
 
-`.muserquest/config.json` 记录项目的 `agent`（默认 Worker）与 `default_model`（默认模型）。
+`.muserquest/config.json` 记录项目的 `agent`（默认 Worker）与 `default_model`（默认模型），新项目默认忽略它，属于本机项目配置。
 
 ---
 
@@ -438,13 +444,13 @@ Astra Medium 仍失败或风险很高 -> Astra High
 | `model` | 模型名称；省略且任务与项目使用同一 Worker 时取项目 `default_model`，否则取该 Worker 内置默认；显式指定优先 |
 | `effort` | `low` / `medium` / `high` / `xhigh` / `max` |
 | `allowed_paths` | 允许修改范围 |
-| `forbidden` | 禁止事项 |
+| `forbidden` | 写入 Worker prompt 的禁止事项；只是提示，不会强制拦截 |
 | `acceptance_commands` | Bridge 在 worktree 中运行的验收命令 |
 | `timeout_seconds` | 任务超时秒数 |
 | `depends_on` | 依赖的任务 id 数组；依赖合并后才领取，可引用之后才出现的任务 |
 | `dry_run` | 为 `true` 时不调用 Agent，只验证队列和 worktree |
 
-> 注意：验收命令会在本机执行。只运行你信任的任务文件，不要把未知来源的任务 JSON 直接入队。
+> 注意：验收命令会在本机执行。只运行你信任的任务文件，不要把未知来源的任务 JSON 直接入队。`forbidden` 只是 prompt 提示，不会改变 Bridge 的范围检查；需要硬限制时使用 `allowed_paths`。
 
 ---
 
@@ -478,7 +484,7 @@ Codex Worker 会优先尝试 `codex app-server` 增强模式，把命令执行�
 
 OpenCode Worker 使用其原生 `opencode acp`（Agent Client Protocol）接口，把工具请求、进行中的命令、文件操作、退出码、助手文本分片、上下文用量和最终 Token 写入日志；在 prompt 发出前的启动/握手失败才回退到原来的 `opencode run` 模板，发出后不重跑。用户取消时先发 ACP 的 `session/cancel`，再终止进程组。项目配置中设 `"opencode_acp": false` 可关闭。Codex、OpenCode 与未来的 Claude Code 原生接口各自保留自己的协议，MuserQuest 只统一日志和 monitor 展示，详见 [Worker 原生监控接口](WORKER_MONITORING.md)。
 
-macOS 默认启用 `worker_sandbox: "auto"`：对 Codex 和 OpenCode 使用系统 `sandbox-exec` 增加一层写入隔离，阻止 Worker 及其验收命令修改当前项目根目录（worktree 和该 worktree 的私有 Git 目录除外）、其他已注册项目目录以及 `MUSERQUEST_HOME`。验收命令可能运行 Worker 修改过的测试脚本，所以必须在同一隔离内执行。Codex 的内部沙箱会自动关闭以避免嵌套；OpenCode 已实测在外部隔离内正常执行。设置 `"worker_sandbox": "off"` 可关闭；其他 Worker 或自定义 CLI 需要显式设为 `"macos-sandbox-exec"` 才会启用。该功能当前只在 macOS 生效，是有针对性的写入保护，不是完整桌面沙箱：读取不受限，Linux/Windows 默认没有同等隔离。不要让不受信任的任务运行在没有额外隔离的环境中。
+macOS 默认启用 `worker_sandbox: "auto"`：对 Codex 和 OpenCode 使用系统 `sandbox-exec` 增加一层隔离，阻止 Worker 及其验收命令修改当前项目根目录（worktree 和该 worktree 的私有 Git 目录除外）、其他已注册项目目录以及 `MUSERQUEST_HOME`。同时禁止读取 `MUSERQUEST_HOME`，并禁止写入 shell 启动文件、`~/.local/bin` 和 `~/Library/LaunchAgents`。验收命令可能运行 Worker 修改过的测试脚本，所以必须在同一隔离内执行。Codex 的内部沙箱会自动关闭以避免嵌套，由外层策略替代；OpenCode 已实测在外部隔离内正常执行。设置 `"worker_sandbox": "off"` 可关闭；其他 Worker 或自定义 CLI 需要显式设为 `"macos-sandbox-exec"` 才会启用。该设置可放在全局 `~/.muserquest/config.json`，或未被 Git 跟踪的项目 `.muserquest/config.json`。该功能当前只在 macOS 生效，是有针对性的保护，不是完整桌面沙箱：网络以及上述之外的其他路径读写仍开放，Linux/Windows 默认没有同等隔离。不要让不受信任的任务运行在没有额外隔离的环境中。
 
 ### 10.3 启动 Bridge 守护进程
 
@@ -535,8 +541,11 @@ muserquest monitor ~/muserquest/projects/MyApp --once
 | `acceptance_failed` | Worker 完成但验收命令失败 |
 | `failed` | Agent、worktree、超时或其他错误 |
 | `cancelled` | 被 `cancel` 叫停，worktree 与日志保留 |
+| `interrupted` | Bridge 在任务完成前退出或系统重启；Bridge 启动或后续轮询会恢复标记，worktree 与日志保留，不会自动重跑 |
 | `blocked` | 依赖已终态且未合并；每次领取时会重新检查，依赖恢复等待或合并后回到队列，也可以取消 |
 | `merged` | 已通过 `merge` 合并到默认分支 |
+
+结果里的 `base_commit` 是任务 worktree 的起始提交；`changed_files` 和 `diff_stat` 从该提交计算，包含 Worker 自行提交的改动以及未提交改动。审批后的代码指纹仍包含任务分支头和未提交内容。
 
 ---
 
@@ -580,7 +589,7 @@ Worker 完成后不要直接合并。任务状态流转为：
 ```text
 queued -> running -> needs_review -> approved -> merged
                  |               -> rejected（返工是新任务）
-                 -> failed / cancelled / acceptance_failed / scope_violation
+                 -> failed / cancelled / acceptance_failed / scope_violation / interrupted
 queued -> failed（任务文件损坏）/ cancelled / blocked -> queued（依赖恢复）
 ```
 
@@ -607,9 +616,10 @@ muserquest review ~/muserquest/projects/MyApp <task-id> \
   --reject --rework --note "禁用状态下按钮仍可点击，请修复并补充边界测试"
 ```
 
-- `--approve` 通过审查，记录审查者、意见、时间和当前**代码指纹**（任务分支头 + worktree 改动 + 未跟踪文件内容），状态变为 `approved`。
+- `--approve` 通过审查，记录审查者、意见、时间和当前**代码指纹**（任务分支头（包含 Worker 自行提交） + worktree 未提交改动 + 未跟踪文件内容），状态变为 `approved`。
 - 审查后任何人再改任务分支或 worktree，代码指纹都会变化，审批自动失效；`merge` 会拒绝，必须重新审查。
-- 只有 `needs_review` 或 `approved` 可审查。`acceptance_failed`、`failed`、`cancelled`、`scope_violation` 等状态不能直接审查，应根据日志重新派工或处理。
+- `allowed_paths` 和结果摘要从任务起始提交计算，覆盖 Worker 自行提交的文件；`merge` 前还会再次检查全部已提交和未提交改动。
+- 只有 `needs_review` 或 `approved` 可审查。`acceptance_failed`、`failed`、`cancelled`、`scope_violation`、`interrupted` 等状态不能直接审查，应根据日志重新派工或处理。
 - `--reject` 把原任务标为 `rejected`。加 `--rework` 会创建新任务：继承原 prompt、`allowed_paths`、`forbidden`、验收命令、Worker/模型/effort 与超时，并追加审查意见；`rework_of` 指向直接父任务，`rework_round` 递增，最多 3 轮。未提供审查意见时会附加通用的返工指引。原任务仍是 `rejected`，不会自动恢复。
 - 审查者可通过 `--reviewer NAME` 指定（默认 `MuserQuest`）。
 - PM Coordinator 还会生成 `.muserquest/pm/reviews/<task-id>.json` 审查包，`review` 和 `merge` 后会刷新；本机审查时可直接读取。它含 prompt、diff 摘要、验收、Worker 输出末尾和审查记录，但不含回调令牌；其中仍可能包含代码、日志和秘密，不要整份转发。
@@ -634,7 +644,7 @@ muserquest merge ~/muserquest/projects/MyApp <task-id>
 muserquest merge ~/muserquest/projects/MyApp <task-id> --cleanup
 ```
 
-`merge` 只接受 `approved`、验收通过、无范围违规、且审查通过的代码指纹仍与当前代码一致的任务；合并前检查主工作区干净、位于默认分支，并先在临时 worktree 试合并——有冲突会中止并列出冲突文件，不会留下半合并状态，任务仍是 `approved`。合并使用 `--no-ff`，结果 JSON 记录合并提交哈希；重复合并会被拒绝。
+`merge` 只接受 `approved`、验收通过、无范围违规、且审查通过的代码指纹仍与当前代码一致的任务；合并前会重新计算起始提交到任务分支的全部改动并检查 `allowed_paths`，再检查主工作区干净、位于默认分支，并先在临时 worktree 试合并——有冲突会中止并列出冲突文件，不会留下半合并状态，任务仍是 `approved`。合并使用 `--no-ff`，结果 JSON 记录合并提交哈希；重复合并会被拒绝。
 
 方向错了随时叫停：
 
@@ -751,12 +761,16 @@ PM 请求文件和任务队列一样，等同本机代码执行授权。只让�
 ## 13. 安全规范
 
 - 项目纯本地存储；如需备份或分享，自行决定方式，公开前检查历史提交中是否有密钥。
+- 导入尚未在本机注册的仓库时，`.muserquest` 默认隔离；被 Git 跟踪的队列任务和 PM 请求会被隔离，被跟踪的项目 `agent_commands`/`worker_sandbox` 会被忽略。不要把上游仓库的 `.muserquest` 当成本地可信状态。
+- `forbidden` 只是 prompt 中的提示，不会强制拦截；需要硬边界时使用 `allowed_paths`。
 - 不把密码、Token 写入聊天、任务、日志、代码或 `.env.example`。
 - Worker 不直接修改 `main`。
 - 生产部署、支付、发布、删除、数据库迁移必须人工批准。
 - 涉及授权、卡密、用户数据、线上数据库时，先备份并写回滚方案。
 - 只运行可信任务文件；验收命令会在本机执行。
 - PM 请求文件同样等同本机代码执行权限；只允许受信任的项目侧聊写请求，不要把秘密放进 prompt/审查 note，也不要让请求直接改队列或结果。
+- PM 请求没有身份认证。未隔离的 Worker 或验收命令如果能写项目目录，也能写 `pm/requests/`；因此在 Linux/Windows 以及未启用沙箱的 Worker 上，审查门禁不是抵御恶意 Worker 的安全边界。不要把不受信任的代码交给这些配置运行。
+- macOS 的 `worker_sandbox` 只默认覆盖 Codex/OpenCode：阻止写入项目根、其他注册项目和 `MUSERQUEST_HOME`，阻止读取 `MUSERQUEST_HOME`，并保护 shell 启动文件、`~/.local/bin` 和 LaunchAgents；网络与其他路径读取仍开放，Linux/Windows 和其他 Worker 默认没有同等保护。
 - 审查包、结果和日志可能含代码、prompt 与 Worker 输出；只在本地查看，不要整份转发到邮件或聊天。一次性令牌不写进请求、邮件转发内容或聊天，也不要改名为其他字段绕过保护。
 - Agent 权限保持最小化；不要默认开启全盘访问或危险全权限模式。
 
@@ -809,7 +823,7 @@ muserquest service status
 muserquest bridge daemon
 ```
 
-确认任务 JSON 在 `.muserquest/queue/`，且项目已通过 `muserquest init` 注册。
+确认任务 JSON 在 `.muserquest/queue/`，且项目已通过 `muserquest init` 注册。输出中出现“已隔离仓库跟踪的队列任务”时，任务不会执行；请查看项目目录下的 `.muserquest.quarantine-<时间>/`，并检查该文件是否被 Git 跟踪。导入未注册目录时旧队列会被移到项目目录下的 `.muserquest.imported-<时间>`，这是预期的导入保护。
 
 ### 14.5 worktree 创建失败
 
@@ -851,6 +865,10 @@ muserquest run-once ~/muserquest/projects/MyApp
 ### 14.9 自动安装 Worker 失败
 
 自动安装只使用各厂商的官方渠道：Codex/Gemini 优先 npm（Homebrew 回退），Claude Code 使用官方安装脚本（Windows 官方 PowerShell 脚本），OpenCode 使用官方安装脚本或 npm。Codex/Gemini 的 npm 安装需要 Node.js/npm；安装后还要完成各 CLI 自己的登录。检查网络、代理和 npm 权限后重试。设置 `MUSERQUEST_NO_AUTO_INSTALL=1` 只会禁用自动安装，之后可以按各厂商官方文档手动安装。`muserquest doctor` 会给出缺失 Worker 的登录/安装提示。
+
+### 14.10 导入后原来的任务或配置不见了
+
+未注册目录里已有的 `.muserquest` 默认被整体移到同级的 `.muserquest.imported-<时间>`，并没有删除。确认内容可信后，可以停止 Bridge，将需要的内容移回 `.muserquest`；或者在首次导入时使用 `--trust-existing-state` 保留原状态。被 Git 跟踪的队列任务、PM 请求会被隔离拒绝执行，被跟踪的项目 `agent_commands`/`worker_sandbox` 会被忽略，这是为了避免仓库配置直接执行命令或关闭沙箱。
 
 ---
 

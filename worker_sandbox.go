@@ -158,6 +158,33 @@ func writeWorkerSandboxProfile(project, worktree, id string) (string, error) {
 	for _, root := range roots {
 		fmt.Fprintf(&b, "(deny file-write* (subpath %s))\n", sbplString(root))
 	}
+	// The Worker must never be able to add persistence points that run
+	// outside the task sandbox. Keep normal caches/config writable, but
+	// protect shell startup files and the per-user executable directory.
+	if userHome, err := os.UserHomeDir(); err == nil && userHome != "" {
+		userHome = canonicalWorkerPath(userHome)
+		shellFiles := []string{
+			".zshrc", ".zshenv", ".zprofile", ".zlogin",
+			".bashrc", ".bash_profile", ".bash_login", ".profile",
+			".config/fish/config.fish",
+		}
+		for _, rel := range shellFiles {
+			fmt.Fprintf(&b, "(deny file-write* (literal %s))\n",
+				sbplString(filepath.Join(userHome, rel)))
+		}
+		for _, rel := range []string{".local/bin", "Library/LaunchAgents"} {
+			fmt.Fprintf(&b, "(deny file-write* (subpath %s))\n",
+				sbplString(filepath.Join(userHome, rel)))
+		}
+	}
+	// MuserQuest's own home contains API/SMTP credentials and project
+	// registries. Keep reads of that tree out of the Worker.
+	fmt.Fprintf(&b, "(deny file-read* (subpath %s))\n", sbplString(home))
+	// More specific allow rules must follow deny rules. The Worker must
+	// still read and write its task worktree and private Git directory
+	// even when the project lives below MUSERQUEST_HOME.
+	fmt.Fprintf(&b, "(allow file-read* (subpath %s))\n", sbplString(worktree))
+	fmt.Fprintf(&b, "(allow file-read* (subpath %s))\n", sbplString(gitDir))
 	// More specific allow rules must follow the broad deny rules: the
 	// sandbox language uses the last matching rule for these paths.
 	fmt.Fprintf(&b, "(allow file-write* (subpath %s))\n", sbplString(worktree))

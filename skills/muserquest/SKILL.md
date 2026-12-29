@@ -72,7 +72,7 @@ description: "作为 MuserQuest 项目侧聊，通过项目内 .muserquest/pm �
 - 只使用这些字段：`id`、`title`、`prompt`、`agent`、`model`、`effort`、`timeout_seconds`、`allowed_paths`、`forbidden`、`acceptance_commands`、`depends_on`、`dry_run`。添加 `status`/`review`/`callback_token` 等运行字段会让整个请求失败。
 - `prompt` 必填，必须自包含：目标、范围、不要做什么、验收方式。不要让 Worker 自己猜需求。
 - `agent`/`model` 省略时会用项目默认 Worker 和模型（项目创建时由用户选择）。如果必须换用其他 Worker，请同时明确写 `model`，否则会退回该 Worker 的内置默认，而不是项目默认模型。
-- 尽量缩小 `allowed_paths`，写清 `forbidden`，给出项目实际可运行的 `acceptance_commands`。不要使用会破坏用户数据、部署或发布的外部命令。
+- 尽量缩小 `allowed_paths`，写清 `forbidden`，给出项目实际可运行的 `acceptance_commands`。`forbidden` 只是 prompt 提示，不是强制拦截；硬限制必须写进 `allowed_paths`。不要使用会破坏用户数据、部署或发布的外部命令。
 - 同批或已有任务可出现在 `depends_on`。依赖必须在本次请求内或历史状态中存在，且不能成环；成功派出前不会写入任何任务。
 - 一个请求可以包含多个互不依赖的小任务；有依赖的拆成批次或使用 `depends_on`。保持任务粒度小，便于审查和返工。
 - 成功只表示“已入队”。Worker 是否执行、是否通过验收，要看后续结果。不要把 `ok` 说成“已完成”。
@@ -96,12 +96,12 @@ description: "作为 MuserQuest 项目侧聊，通过项目内 .muserquest/pm �
 | `approved` | 可请求合并；如代码变化需要重新审查 |
 | `merged` | 已完成；不要重复合并 |
 | `rejected` | 原任务不合并；检查是否有返工任务 |
-| `acceptance_failed` / `failed` / `cancelled` / `scope_violation` | 不能直接审查；读日志/结果决定是否派新任务或请用户处理 |
+| `acceptance_failed` / `failed` / `cancelled` / `scope_violation` / `interrupted` | 不能直接审查；读日志/结果决定是否派新任务或请用户处理 |
 | `blocked` | 依赖未完成；Bridge 会在领取时重查依赖，返工链恢复或合并后自动回到队列；也可以按用户意图取消后重新派工 |
 
 审查 `needs_review` 任务时：
 
-1. 读 `.muserquest/pm/reviews/<task-id>.json`。它包含 prompt、验收、改动文件、diff 摘要、Worker 输出末尾、范围违规、结果/日志/worktree 路径和 `review_required`。
+1. 读 `.muserquest/pm/reviews/<task-id>.json`。它包含 prompt、验收、改动文件、diff 摘要、Worker 输出末尾、范围违规、结果/日志/worktree 路径和 `review_required`。`changed_files`/`diff_stat` 从任务起始提交计算，已包含 Worker 自行提交的内容；不要只检查 worktree 的未提交状态。
 2. 需要时读 `.muserquest/results/<task-id>.json`、`.muserquest/logs/<task-id>.log` 和项目 worktree 中的 diff/代码；这些都在项目授权目录内。
 3. 核对：是否实现了用户要求；是否超出 `allowed_paths` 或做了 `forbidden` 的事；是否有明显 bug、安全/数据风险；验收结果是什么。你只能根据已有验收和代码判断，不能声称自己运行了没运行过的测试。
 4. 只有审查包 `status` 是 `needs_review` 且你确实完成了审查才提交决定。若信息不足或无法读取必要代码，不要通过；向用户说明缺什么。
@@ -145,7 +145,7 @@ description: "作为 MuserQuest 项目侧聊，通过项目内 .muserquest/pm �
 - `approve` 绑定当前代码指纹。审批后任何人改了任务分支或 worktree 代码，审批都会失效；必须重新审查。不要直接改 worktree 后再依赖旧审批合并。
 - 拒绝时尽量写具体、可执行的 `note`；`rework: true` 会让 Bridge 生成继承范围与验收的新任务（最多 3 轮）。不要反复拒绝却没有新信息。
 - 依赖某个被拒绝任务的下游会等待它的返工链；返工链合并后下游才会解锁。若返工链全部结束仍未合并，下游会变成 `blocked`；之后每次领取都会重查依赖，出现新返工任务或依赖合并时会自动回到队列。
-- `acceptance_failed`/`failed`/`scope_violation` 不能 review。读日志后可用新的 `dispatch` 给出收窄后的任务；若失败原因不明或需要用户决定，先报告。
+- `acceptance_failed`/`failed`/`scope_violation`/`interrupted` 不能 review。读日志后可用新的 `dispatch` 给出收窄后的任务；若失败原因不明或需要用户决定，先报告。
 - 如果 `review` 响应为 `error`，检查 `result`：拒绝可能已经记录，批准后合并也可能已经成功而仅合并步骤失败；不要用同 id 重试。需要时用新请求继续。
 
 ## 7. 合并（merge）

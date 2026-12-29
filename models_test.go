@@ -92,7 +92,7 @@ func TestPromptModelChoice(t *testing.T) {
 func TestPromptWorkerChoice(t *testing.T) {
 	choices := []workerChoice{
 		{Name: "codex", Label: "Codex CLI", Installed: true, Detail: "CLI：fake", CanInstall: true},
-		{Name: "claude", Label: "Claude CLI", Installed: false, CanInstall: true},
+		{Name: "claude", Label: "Claude Code", Installed: false, CanInstall: true},
 		{Name: "custom", Label: "自定义 CLI", Installed: false, CanInstall: false},
 	}
 	var out bytes.Buffer

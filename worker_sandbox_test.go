@@ -28,6 +28,12 @@ func TestWorkerSandboxBlocksProjectAndHomeEscapes(t *testing.T) {
 	}
 	env := testEnv(t)
 	home := testEnvHome(env)
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "smtp-secret.txt"), []byte("test-smtp-password"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	otherProject := filepath.Join(t.TempDir(), "OtherApp")
 	if out, code := runCLI(t, env, "init", otherProject, "--agent", "codex", "--model", "gpt-6.2-sol"); code != 0 {
 		t.Fatalf("init other project code=%d out=%s", code, out)
@@ -37,6 +43,7 @@ func TestWorkerSandboxBlocksProjectAndHomeEscapes(t *testing.T) {
 		"echo allowed > SANDBOX_ALLOWED.md",
 		"echo escaped > ../../../SANDBOX_BLOCKED.md 2>/dev/null || true",
 		"echo escaped > \"$MUSERQUEST_HOME/worker-write.txt\" 2>/dev/null || true",
+		"cat \"$MUSERQUEST_HOME/smtp-secret.txt\" > LEAKED_SECRET.txt 2>/dev/null || rm -f LEAKED_SECRET.txt",
 		fmt.Sprintf("echo escaped > %q 2>/dev/null || true", otherRequest),
 		"ln -s ../../../.muserquest/pm/requests/symlink-forged.json SANDBOX_LINK 2>/dev/null || true",
 		"echo escaped > SANDBOX_LINK 2>/dev/null || true",
@@ -60,6 +67,9 @@ func TestWorkerSandboxBlocksProjectAndHomeEscapes(t *testing.T) {
 	}
 	if !fileExists(filepath.Join(result.Worktree, "SANDBOX_ALLOWED.md")) {
 		t.Fatal("worker could not write its own worktree")
+	}
+	if fileExists(filepath.Join(result.Worktree, "LEAKED_SECRET.txt")) {
+		t.Fatal("worker read a secret from MUSERQUEST_HOME")
 	}
 	for _, path := range []string{
 		filepath.Join(project, "SANDBOX_BLOCKED.md"),

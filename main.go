@@ -1,5 +1,5 @@
 // MuserQuest: local project manager bridge for user-selected workers
-// (Codex / Claude / Gemini / OpenCode CLIs, incl. desktop-bundled ones).
+// (Codex CLI / Claude Code / Gemini CLI / OpenCode).
 //
 // Single static binary, standard library only. The bridge watches registered
 // projects' .muserquest/queue folders, claims task JSON files atomically,
@@ -62,11 +62,10 @@ var workerRegistry = []workerDef{
 	{
 		Name: "codex", Label: "Codex CLI",
 		Desc: "OpenAI 编码 Agent，自动派工与档位路由成熟",
-		Need: "Codex 桌面端或 Codex CLI，并登录", DefaultModel: "gpt-6.2-sol", Binary: "codex",
+		Need: "Codex CLI，并登录", DefaultModel: "gpt-6.2-sol", Binary: "codex",
 		Command: []string{"codex", "exec", "--sandbox", "workspace-write", "-m", "{model}", "-c", `model_reasoning_effort="{effort}"`, "-"},
 		Guide: []string{
-			"Codex：装了 Codex / ChatGPT 桌面端即可，MuserQuest 会自动检测桌面端内置的 codex 二进制，无需再装 CLI。",
-			"没装桌面端时，按 OpenAI 官方 Codex 文档安装 CLI 并完成登录（同一账号/订阅）。",
+			"Codex CLI：按 OpenAI 官方 Codex 文档安装 CLI 并完成登录（同一账号/订阅）。",
 			"安装后在终端运行：codex --version",
 			"再运行：muserquest doctor",
 		},
@@ -74,11 +73,15 @@ var workerRegistry = []workerDef{
 	{
 		Name: "claude", Label: "Claude Code",
 		Desc: "Anthropic Claude Code，适合已有 Claude 订阅",
-		Need: "Claude 桌面端或 Claude CLI，并登录", DefaultModel: "sonnet", Binary: "claude",
-		Command: []string{"claude", "-p", "--model", "{model}"},
+		Need: "Claude Code，并登录", DefaultModel: "sonnet", Binary: "claude",
+		// Headless Claude Code starts in Manual mode by default. acceptEdits
+		// lets the Worker modify files; user-level settings still control
+		// additional tools. Only user settings are loaded so repository
+		// hooks and MCP servers cannot run inside the session.
+		Command: []string{"claude", "-p", "--model", "{model}", "--permission-mode", "acceptEdits", "--setting-sources", "user", "--strict-mcp-config"},
 		Guide: []string{
-			"Claude：装了 Claude 桌面端即可，MuserQuest 会自动检测桌面端内置的 Claude Code 二进制，无需再装 CLI。",
-			"没装桌面端时，按 Anthropic 官方 Claude Code 文档安装 CLI 并完成登录（同一账号/订阅）。",
+			"Claude Code：按 Anthropic 官方 Claude Code 文档安装 CLI 并完成登录（同一账号/订阅）。",
+			"Worker 自动批准文件编辑；其他权限由你的用户级 Claude Code 设置决定。",
 			"安装后在终端运行：claude --version",
 			"再运行：muserquest doctor",
 		},
@@ -509,7 +512,16 @@ func loadProjectConfigRaw(project string) jsonMap {
 		"max_task_seconds": 3600,
 	}
 	stored, _ := readJSON(dirsFor(project).config, jsonMap{}).(jsonMap)
+	// Executable project configuration is only trusted when the config
+	// file is local and untracked. A repository can otherwise commit its
+	// own agent_commands or disable worker_sandbox and have Bridge use it
+	// on every run. Safe defaults (agent/model/base_branch) may still be
+	// shared through a tracked config, and global commands remain usable.
+	storedTracked := projectConfigTracked(project)
 	for k, v := range stored {
+		if k == "agent_commands" || k == "worker_sandbox" {
+			continue
+		}
 		cfg[k] = v
 	}
 	commands := jsonMap{}
@@ -523,12 +535,20 @@ func loadProjectConfigRaw(project string) jsonMap {
 			commands[k] = v
 		}
 	}
-	if storedCmds, ok := stored["agent_commands"].(jsonMap); ok {
+	if storedCmds, ok := stored["agent_commands"].(jsonMap); ok && !storedTracked {
 		for k, v := range storedCmds {
 			commands[k] = v
 		}
 	}
 	cfg["agent_commands"] = commands
+	if v, ok := global["worker_sandbox"]; ok {
+		cfg["worker_sandbox"] = v
+	}
+	if !storedTracked {
+		if v, ok := stored["worker_sandbox"]; ok {
+			cfg["worker_sandbox"] = v
+		}
+	}
 	return cfg
 }
 
@@ -561,20 +581,7 @@ func platformName() string {
 	return runtime.GOOS
 }
 
-// ---- desktop app binary detection ----
-//
-// Codex / Claude desktop apps bundle a CLI binary that is not on PATH.
-// Detection order: PATH first, then known desktop-bundled locations,
-// then guide the user to install the CLI (same account/subscription).
-// Bundled layouts are not public API and may change between versions;
-// a miss simply falls back to the CLI install guide.
-
-type binarySource string
-
-const (
-	sourceCLI     binarySource = "cli"
-	sourceDesktop binarySource = "desktop"
-)
+// ---- worker binary resolution ----
 
 func isExecutableFile(path string) bool {
 	info, err := os.Stat(path)
@@ -587,183 +594,22 @@ func isExecutableFile(path string) bool {
 	return info.Mode()&0o111 != 0
 }
 
-// naturalLess compares strings with numeric runs compared by value, so
-// version directories sort 1.9 < 1.10.
-func naturalLess(a, b string) bool {
-	ai, bi := 0, 0
-	for ai < len(a) && bi < len(b) {
-		ac, bc := a[ai], b[bi]
-		if ac >= '0' && ac <= '9' && bc >= '0' && bc <= '9' {
-			aj, bj := ai, bi
-			for aj < len(a) && a[aj] >= '0' && a[aj] <= '9' {
-				aj++
-			}
-			for bj < len(b) && b[bj] >= '0' && b[bj] <= '9' {
-				bj++
-			}
-			an := strings.TrimLeft(a[ai:aj], "0")
-			bn := strings.TrimLeft(b[bi:bj], "0")
-			if len(an) != len(bn) {
-				return len(an) < len(bn)
-			}
-			if an != bn {
-				return an < bn
-			}
-			ai, bi = aj, bj
-			continue
-		}
-		if ac != bc {
-			return ac < bc
-		}
-		ai++
-		bi++
-	}
-	return len(a)-ai < len(b)-bi
-}
-
-// globLatestExecutable returns the newest (natural sort) executable
-// matching pattern, or "".
-func globLatestExecutable(pattern string) string {
-	matches, _ := filepath.Glob(pattern)
-	var execs []string
-	for _, m := range matches {
-		if isExecutableFile(m) {
-			execs = append(execs, m)
-		}
-	}
-	if len(execs) == 0 {
-		return ""
-	}
-	sort.Slice(execs, func(i, j int) bool { return naturalLess(execs[i], execs[j]) })
-	return execs[len(execs)-1]
-}
-
-// findInBundle searches root up to maxDepth levels for an executable
-// named binary, preferring the shallowest match.
-func findInBundle(root, binary string, maxDepth int) string {
-	var found []string
-	var walk func(dir string, depth int)
-	walk = func(dir string, depth int) {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return
-		}
-		for _, e := range entries {
-			path := filepath.Join(dir, e.Name())
-			if e.IsDir() {
-				if depth < maxDepth {
-					walk(path, depth+1)
-				}
-				continue
-			}
-			if e.Name() == binary && isExecutableFile(path) {
-				found = append(found, path)
-			}
-		}
-	}
-	walk(root, 0)
-	if len(found) == 0 {
-		return ""
-	}
-	sort.Slice(found, func(i, j int) bool {
-		di := strings.Count(found[i], string(filepath.Separator))
-		dj := strings.Count(found[j], string(filepath.Separator))
-		if di != dj {
-			return di < dj
-		}
-		return naturalLess(found[i], found[j])
-	})
-	return found[0]
-}
-
-type desktopCandidate struct {
-	exact  string // exact path
-	glob   string // glob pattern, newest wins
-	bundle string // app bundle root to search (limited depth)
-	binary string // file name to find inside bundle
-}
-
-// desktopCandidatesFor lists known desktop-bundled locations for a
-// worker. Only codex/claude have desktop apps; others return nil.
-func desktopCandidatesFor(goos, home, appData, programFiles, name string) []desktopCandidate {
-	switch name {
-	case "codex":
-		switch goos {
-		case "darwin":
-			return []desktopCandidate{
-				{exact: "/Applications/Codex.app/Contents/Resources/codex"},
-				{bundle: "/Applications/ChatGPT.app", binary: "codex"},
-			}
-		case "windows":
-			if programFiles == "" {
-				return nil
-			}
-			return []desktopCandidate{
-				{glob: filepath.Join(programFiles, "WindowsApps", "OpenAI.Codex_*", "app", "resources", "codex.exe")},
-			}
-		}
-	case "claude":
-		switch goos {
-		case "darwin":
-			var out []desktopCandidate
-			if home != "" {
-				out = append(out, desktopCandidate{
-					glob: filepath.Join(home, "Library", "Application Support", "Claude", "claude-code", "*", "claude"),
-				})
-			}
-			out = append(out, desktopCandidate{bundle: "/Applications/Claude.app", binary: "claude"})
-			return out
-		case "windows":
-			if appData == "" {
-				return nil
-			}
-			return []desktopCandidate{
-				{glob: filepath.Join(appData, "Claude", "claude-code", "*", "claude.exe")},
-			}
-		}
-	}
-	return nil
-}
-
-func findDesktopBinary(name string) string {
-	home, _ := os.UserHomeDir()
-	for _, c := range desktopCandidatesFor(runtime.GOOS, home, os.Getenv("APPDATA"), os.Getenv("ProgramFiles"), name) {
-		switch {
-		case c.exact != "":
-			if isExecutableFile(c.exact) {
-				return c.exact
-			}
-		case c.glob != "":
-			if hit := globLatestExecutable(c.glob); hit != "" {
-				return hit
-			}
-		case c.bundle != "":
-			if hit := findInBundle(c.bundle, c.binary, 6); hit != "" {
-				return hit
-			}
-		}
-	}
-	return ""
-}
-
-// detectWorkerBinary resolves the executable for a worker: PATH first,
-// then the desktop-bundled binary for codex/claude. A custom command
-// whose program differs from the built-in binary is respected as-is.
-func detectWorkerBinary(name, binary string) (path string, source binarySource, ok bool) {
+// detectWorkerBinary resolves a Worker CLI executable. Workers are
+// CLI-only: PATH first, then known official per-user install locations
+// for the built-in Workers. A custom command whose program differs from
+// the built-in binary is respected as-is.
+func detectWorkerBinary(name, binary string) (path string, ok bool) {
 	if exe, err := exec.LookPath(binary); err == nil {
-		return exe, sourceCLI, true
+		return exe, true
 	}
 	if w, isBuiltin := workerByName(name); isBuiltin && binary == w.Binary {
 		for _, candidate := range knownWorkerPaths(name) {
 			if isExecutableFile(candidate) {
-				return candidate, sourceCLI, true
+				return candidate, true
 			}
 		}
-		if hit := findDesktopBinary(name); hit != "" {
-			return hit, sourceDesktop, true
-		}
 	}
-	return "", "", false
+	return "", false
 }
 
 func versionOf(exe string) string {
@@ -784,8 +630,7 @@ func versionOf(exe string) string {
 
 // ---- doctor / setup ----
 
-// workerStatus reports whether a worker looks usable right now and
-// where its binary comes from (CLI on PATH vs desktop-bundled).
+// workerStatus reports whether a worker looks usable right now.
 func workerStatus(cfg jsonMap, name string) (ready bool, detail string) {
 	binary := name
 	if w, ok := workerByName(name); ok && w.Binary != "" {
@@ -794,18 +639,11 @@ func workerStatus(cfg jsonMap, name string) (ready bool, detail string) {
 	if tmpl, ok := agentCommand(cfg, name); ok && len(tmpl) > 0 {
 		binary = tmpl[0]
 	}
-	path, source, ok := detectWorkerBinary(name, binary)
+	path, ok := detectWorkerBinary(name, binary)
 	if !ok {
 		return false, "未安装"
 	}
-	return true, formatWorkerDetail(source, path, versionOf(path))
-}
-
-func formatWorkerDetail(source binarySource, path, ver string) string {
-	if source == sourceDesktop {
-		return fmt.Sprintf("桌面端内置：%s（%s）", ver, path)
-	}
-	return "CLI：" + ver
+	return true, "CLI：" + versionOf(path)
 }
 
 func printWorkerList(cfg jsonMap, selected string) {
@@ -991,7 +829,8 @@ func ensureGitignore(project string) {
 	}
 	wanted := []string{".muserquest/queue/", ".muserquest/running/", ".muserquest/results/",
 		".muserquest/logs/", ".muserquest/worktrees/", ".muserquest/callbacks/",
-		".muserquest/pm/", ".muserquest/events.jsonl",
+		".muserquest/pm/", ".muserquest/sandbox/", ".muserquest/config.json",
+		".muserquest/events.jsonl", ".muserquest.imported-*/", ".muserquest.quarantine-*/",
 		".env", ".env.*", "!.env.example"}
 	changed := false
 	for _, w := range wanted {
@@ -1019,21 +858,46 @@ func ensureGitignore(project string) {
 // ignore file itself out of `git add -A`.
 func ensureStateGitignore(project string) {
 	path := filepath.Join(dirsFor(project).base, ".gitignore")
-	if fileExists(path) {
-		return
+	var lines []string
+	exists := false
+	if data, err := os.ReadFile(path); err == nil {
+		exists = true
+		lines = strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+		for len(lines) > 0 && lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
+		}
 	}
-	lines := []string{
-		"# MuserQuest local state must never be committed.",
+	if !exists {
+		lines = []string{"# MuserQuest local state must never be committed."}
+	}
+	wanted := []string{
 		".gitignore",
+		"config.json",
 		"queue/", "running/", "results/", "logs/", "worktrees/", "callbacks/", "pm/",
-		"events.jsonl",
+		"sandbox/", "events.jsonl",
 	}
-	_ = os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	changed := !exists
+	for _, w := range wanted {
+		found := false
+		for _, l := range lines {
+			if l == w {
+				found = true
+				break
+			}
+		}
+		if !found {
+			lines = append(lines, w)
+			changed = true
+		}
+	}
+	if changed {
+		_ = os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	}
 }
 
 type initOptions struct {
 	path, name, agent, model, baseBranch string
-	noGit                                bool
+	noGit, trustExistingState            bool
 }
 
 func cmdInit(o initOptions) int {
@@ -1041,6 +905,21 @@ func cmdInit(o initOptions) int {
 	name := o.name
 	if name == "" {
 		name = filepath.Base(project)
+	}
+	trackedConfig := projectConfigTracked(project)
+	quarantined, err := quarantineImportedState(project, o.trustExistingState)
+	if err != nil {
+		fmt.Println("无法隔离已有 .muserquest 状态，已中止导入：", err)
+		return 1
+	}
+	if quarantined != "" {
+		fmt.Printf("注意：该目录尚未在 MuserQuest 注册，已有 .muserquest 状态已隔离到：%s\n", quarantined)
+		fmt.Println("为避免执行仓库带入的配置、任务或 PM 请求，本次导入使用全新的运行时状态。")
+		fmt.Println("这份备份不会被执行；如确认可信，请先停止 Bridge、将备份移回 .muserquest，再用 --trust-existing-state 重新导入。")
+	}
+	if trackedConfig {
+		fmt.Println("注意：仓库跟踪了 .muserquest/config.json。其中的 agent_commands 与 worker_sandbox 将被忽略；")
+		fmt.Println("如需项目级自定义 Worker 或沙箱设置，请取消跟踪该文件，或把命令放到全局 ~/.muserquest/config.json。")
 	}
 	probe := loadProjectConfigRaw(project)
 	interactive := stdinIsTTY()
@@ -1376,6 +1255,64 @@ func changedFiles(worktree string) []string {
 	return files
 }
 
+// changedFilesFromBase lists every path that differs from the task's
+// starting commit, including commits the Worker made itself. changedFiles
+// above only sees uncommitted changes and is still used for the main
+// workspace cleanliness check.
+func changedFilesFromBase(worktree, base string) []string {
+	base = strings.TrimSpace(base)
+	if base == "" {
+		return changedFiles(worktree)
+	}
+	seen := map[string]bool{}
+	// --no-renames reports both sides of a rename, so a move cannot hide
+	// an out-of-scope source path.
+	p := git(worktree, 60*time.Second, "diff", "--name-only", "-z", "--no-renames", base, "--")
+	if p.code != 0 {
+		return changedFiles(worktree)
+	}
+	for _, path := range strings.Split(p.stdout, "\x00") {
+		if path != "" {
+			seen[path] = true
+		}
+	}
+	for _, e := range changedEntries(worktree) {
+		if e.code == "??" {
+			seen[e.path] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for path := range seen {
+		out = append(out, path)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func changedFilesBetween(project, base, branch string) []string {
+	base = strings.TrimSpace(base)
+	branch = strings.TrimSpace(branch)
+	if base == "" || branch == "" {
+		return nil
+	}
+	p := git(project, 60*time.Second, "diff", "--name-only", "-z", "--no-renames", base, branch, "--")
+	if p.code != 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, path := range strings.Split(p.stdout, "\x00") {
+		if path != "" {
+			seen[path] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for path := range seen {
+		out = append(out, path)
+	}
+	sort.Strings(out)
+	return out
+}
+
 func scopeViolations(files, allowedPaths []string) []string {
 	if len(allowedPaths) == 0 {
 		return nil
@@ -1412,6 +1349,30 @@ func diffStat(worktree string) string {
 			continue
 		}
 		lines = append(lines, untrackedStatLine(worktree, e.path))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// diffStatFromBase summarises all changes since the task started, not
+// just the worktree status. Untracked files are appended explicitly
+// because git diff does not include them.
+func diffStatFromBase(worktree, base string) string {
+	base = strings.TrimSpace(base)
+	if base == "" {
+		return diffStat(worktree)
+	}
+	var lines []string
+	p := git(worktree, 60*time.Second, "diff", "--stat", base, "--")
+	if p.code != 0 {
+		return diffStat(worktree)
+	}
+	if strings.TrimSpace(p.stdout) != "" {
+		lines = append(lines, strings.TrimSpace(p.stdout))
+	}
+	for _, e := range changedEntries(worktree) {
+		if e.code == "??" {
+			lines = append(lines, untrackedStatLine(worktree, e.path))
+		}
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1512,7 +1473,7 @@ func buildPrompt(task jsonMap) string {
 	if acceptance, _ := toStringSlice(task["acceptance_commands"]); len(acceptance) > 0 {
 		parts = append(parts, "验收命令（Bridge 会再次运行）：\n- "+strings.Join(acceptance, "\n- "))
 	}
-	parts = append(parts, "完成后简要说明：改了什么、测试结果、未验证项和风险。不要提交密钥，不要改 main 分支。")
+	parts = append(parts, "完成后简要说明：改了什么、测试结果、未验证项和风险。不要自行 git commit，Bridge 会统一提交你的改动；不要改 main 分支，也不要提交密钥。")
 	return strings.Join(parts, "\n\n")
 }
 
@@ -1529,6 +1490,7 @@ type taskResult struct {
 	Model           string             `json:"model"`
 	Effort          string             `json:"effort"`
 	Branch          string             `json:"branch"`
+	BaseCommit      string             `json:"base_commit,omitempty"`
 	Worktree        string             `json:"worktree"`
 	StartedAt       string             `json:"started_at"`
 	Status          string             `json:"status"`
@@ -1619,6 +1581,7 @@ func executeTask(project, claimed string) taskResult {
 	// disk live, so `monitor` can show elapsed time, the latest
 	// log line, and stuck detection while the worker is still running.
 	task["started_at"] = started
+	task["bridge_pid"] = os.Getpid()
 	_ = writeJSON(claimed, task)
 	logFile, _ := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	var logW io.Writer
@@ -1653,6 +1616,15 @@ func executeTask(project, claimed string) taskResult {
 		if p.code != 0 {
 			return errors.New("创建 worktree 失败：" + strings.TrimSpace(firstNonEmpty(p.stderr, p.stdout)))
 		}
+		baseCommit := strings.TrimSpace(git(worktree, 30*time.Second, "rev-parse", "HEAD").stdout)
+		if baseCommit == "" {
+			return errors.New("无法确定任务起始提交")
+		}
+		result.BaseCommit = baseCommit
+		// Keep the starting commit in the running record for crash
+		// recovery and crash-safe change reporting.
+		task["base_commit"] = baseCommit
+		_ = writeJSON(claimed, task)
 		if cancelled() {
 			return errCancelled
 		}
@@ -1685,14 +1657,13 @@ func executeTask(project, claimed string) taskResult {
 				part = strings.ReplaceAll(part, "{prompt}", prompt)
 				cmd[i] = part
 			}
-			// PATH first, then desktop-bundled binary (codex/claude).
-			// Argv execution keeps paths with spaces safe.
-			exe, source, found := detectWorkerBinary(task["agent"].(string), cmd[0])
+			// CLI-only resolution. Argv execution keeps paths with spaces safe.
+			exe, found := detectWorkerBinary(task["agent"].(string), cmd[0])
 			if !found {
-				return fmt.Errorf("未找到 %s（CLI 或桌面端内置均未检测到），请先运行 muserquest setup / doctor", task["agent"])
+				return fmt.Errorf("未找到 %s CLI，请先运行 muserquest setup / doctor", task["agent"])
 			}
 			cmd[0] = exe
-			logLine(fmt.Sprintf("worker binary: %s (%s)", exe, source))
+			logLine("worker binary: " + exe)
 			launchExe, launchPrefix := sandbox.wrap(exe)
 			if len(launchPrefix) > 0 && task["agent"] == "codex" {
 				// Codex normally installs its own sandbox. Nested seatbelt
@@ -1818,14 +1789,15 @@ func executeTask(project, claimed string) taskResult {
 			}
 		}
 		allowed, _ := toStringSlice(task["allowed_paths"])
-		violations := scopeViolations(changedFiles(worktree), allowed)
+		changed := changedFilesFromBase(worktree, result.BaseCommit)
+		violations := scopeViolations(changed, allowed)
 		if violations == nil {
 			violations = []string{}
 		}
 		result.ScopeViolations = &violations
 		if len(violations) > 0 {
-			result.ChangedFiles = orEmpty(changedFiles(worktree))
-			result.DiffStat = diffStat(worktree)
+			result.ChangedFiles = orEmpty(changed)
+			result.DiffStat = diffStatFromBase(worktree, result.BaseCommit)
 			result.Status = "scope_violation"
 			result.Error = "改动超出 allowed_paths：" + strings.Join(violations, ", ")
 			logLine("ERROR: " + result.Error)
@@ -1850,8 +1822,8 @@ func executeTask(project, claimed string) taskResult {
 				return context.DeadlineExceeded
 			}
 		}
-		result.ChangedFiles = orEmpty(changedFiles(worktree))
-		result.DiffStat = diffStat(worktree)
+		result.ChangedFiles = orEmpty(changedFilesFromBase(worktree, result.BaseCommit))
+		result.DiffStat = diffStatFromBase(worktree, result.BaseCommit)
 		if allOK {
 			result.Status = "needs_review"
 		} else {
@@ -1866,8 +1838,8 @@ func executeTask(project, claimed string) taskResult {
 		// for review, and merge refuses cancelled tasks.
 		result.Status = "cancelled"
 		result.Error = "已取消"
-		result.ChangedFiles = orEmpty(changedFiles(worktree))
-		result.DiffStat = diffStat(worktree)
+		result.ChangedFiles = orEmpty(changedFilesFromBase(worktree, result.BaseCommit))
+		result.DiffStat = diffStatFromBase(worktree, result.BaseCommit)
 		logLine("CANCELLED")
 	case runErr == nil || errors.Is(runErr, errScopeViolation):
 		// status/error already recorded; worktree kept for review
@@ -1877,6 +1849,10 @@ func executeTask(project, claimed string) taskResult {
 	default:
 		result.Error = runErr.Error()
 		logLine("ERROR: " + runErr.Error())
+	}
+	if fileExists(worktree) {
+		result.ChangedFiles = orEmpty(changedFilesFromBase(worktree, result.BaseCommit))
+		result.DiffStat = diffStatFromBase(worktree, result.BaseCommit)
 	}
 	result.FinishedAt = now()
 	if startT, ok := parseTimeValue(result.StartedAt); ok {
@@ -1914,6 +1890,14 @@ func claimNext(project string) string {
 	queued, _ := filepath.Glob(filepath.Join(dirs.queue, "*.json"))
 	sort.Strings(queued)
 	for _, q := range queued {
+		if isGitTracked(project, filepath.Join(".muserquest", "queue", filepath.Base(q))) {
+			if dest, err := quarantineTrackedStateFile(project, q, "queue"); err == nil {
+				fmt.Fprintln(os.Stderr, stateQuarantineNotice("队列任务", dest))
+			} else {
+				fmt.Fprintf(os.Stderr, "拒绝执行仓库跟踪的队列任务 %s（隔离失败：%v）\n", q, err)
+			}
+			continue
+		}
 		task, _ := readJSON(q, jsonMap{}).(jsonMap)
 		state := dependencyState(project, task)
 		wasBlocked := getString(task, "status", "") == "blocked"
@@ -1949,6 +1933,8 @@ func claimNext(project string) string {
 		if err := os.Link(q, claimed); err != nil {
 			continue
 		}
+		task["bridge_pid"] = os.Getpid()
+		_ = writeJSON(claimed, task)
 		_ = os.Remove(q)
 		return claimed
 	}
@@ -1957,6 +1943,7 @@ func claimNext(project string) string {
 
 func cmdRunOnce(project string) int {
 	project = absPath(project)
+	recoverInterruptedTasks(project)
 	pmProcessed := processPMRequests(project)
 	claimed := claimNext(project)
 	if claimed == "" {
@@ -2015,6 +2002,7 @@ func cmdDaemon() int {
 			if !fileExists(project) {
 				continue
 			}
+			recoverInterruptedTasks(project)
 			if n := processPMRequests(project); n > 0 {
 				fmt.Printf("[%s] processed %d PM request(s) for %s\n", now(), n, project)
 			}
@@ -2069,12 +2057,37 @@ func loadResultMap(project, id string) (jsonMap, bool) {
 	return data, ok
 }
 
+// taskBaseCommit returns the commit the task worktree started from. New
+// results record it explicitly; older results fall back to the merge-base
+// between the configured base branch and the task branch.
+func taskBaseCommit(project, baseBranch, branch string, data jsonMap) string {
+	if data != nil {
+		if s := getString(data, "base_commit", ""); s != "" {
+			return s
+		}
+	}
+	branch = strings.TrimSpace(branch)
+	baseBranch = strings.TrimSpace(baseBranch)
+	if branch == "" || baseBranch == "" {
+		return ""
+	}
+	p := git(project, 30*time.Second, "merge-base", baseBranch, branch)
+	if p.code == 0 {
+		return strings.TrimSpace(p.stdout)
+	}
+	return ""
+}
+
 // cancelledResult builds the structured result for a task cancelled
 // before executeTask could write one itself (queued, or worker gone).
 func cancelledResult(project string, task jsonMap, note string) taskResult {
 	dirs := dirsFor(project)
 	id := getString(task, "id", "")
-	branch := fmt.Sprintf("muserquest/%s-%s", id, slugify(getString(task, "title", "task")))
+	branch := getString(task, "branch", "")
+	if branch == "" {
+		branch = fmt.Sprintf("muserquest/%s-%s", id, slugify(getString(task, "title", "task")))
+	}
+	baseBranch := getString(loadProjectConfigRaw(project), "base_branch", "main")
 	allowed, _ := toStringSlice(task["allowed_paths"])
 	forbidden, _ := toStringSlice(task["forbidden"])
 	acceptance, _ := toStringSlice(task["acceptance_commands"])
@@ -2083,8 +2096,9 @@ func cancelledResult(project string, task jsonMap, note string) taskResult {
 		ID: id, Title: getString(task, "title", "Untitled task"),
 		Agent: getString(task, "agent", ""), Model: getString(task, "model", ""),
 		Effort: getString(task, "effort", ""), Branch: branch,
-		Worktree:  filepath.Join(dirs.worktrees, id),
-		StartedAt: getString(task, "started_at", ""), Status: "cancelled",
+		BaseCommit: taskBaseCommit(project, baseBranch, branch, task),
+		Worktree:   filepath.Join(dirs.worktrees, id),
+		StartedAt:  getString(task, "started_at", ""), Status: "cancelled",
 		Acceptance: []acceptanceResult{}, ChangedFiles: []string{},
 		Log: filepath.Join(dirs.logs, id+".log"), AllowedPaths: orEmpty(allowed),
 		Forbidden: orEmpty(forbidden), Prompt: getString(task, "prompt", ""),
@@ -2095,8 +2109,8 @@ func cancelledResult(project string, task jsonMap, note string) taskResult {
 	result.ReworkRound, _ = toInt(task["rework_round"])
 	result.TimeoutSeconds, _ = toInt(task["timeout_seconds"])
 	if fileExists(result.Worktree) {
-		result.ChangedFiles = orEmpty(changedFiles(result.Worktree))
-		result.DiffStat = diffStat(result.Worktree)
+		result.ChangedFiles = orEmpty(changedFilesFromBase(result.Worktree, result.BaseCommit))
+		result.DiffStat = diffStatFromBase(result.Worktree, result.BaseCommit)
 	}
 	if startT, ok := parseTimeValue(result.StartedAt); ok {
 		if finishT, ok := parseTimeValue(result.FinishedAt); ok {
@@ -2308,21 +2322,27 @@ func mergeTask(project, id string, cleanup bool) (mergeOutcome, error) {
 			return outcome, fmt.Errorf("主工作区有未提交改动（%s），请先提交或暂存再合并", e.path)
 		}
 	}
-	// Commit the worker's worktree changes onto the task branch first;
-	// workers never commit themselves. Re-check scope before committing.
+	taskBase := taskBaseCommit(project, base, branch, data)
+	if taskBase == "" {
+		return outcome, fmt.Errorf("任务 %s 无法确定起始提交，拒绝合并", id)
+	}
+	// A Worker may commit its own work. Compare the whole task (committed
+	// and uncommitted changes) with the starting commit before committing
+	// the remaining worktree changes or performing the merge.
 	worktree := filepath.Join(dirs.worktrees, id)
 	if fileExists(worktree) {
 		if p := git(worktree, 30*time.Second, "symbolic-ref", "--short", "HEAD"); strings.TrimSpace(p.stdout) != branch {
 			return outcome, fmt.Errorf("worktree 分支与任务分支不一致（%s），拒绝合并", strings.TrimSpace(p.stdout))
 		}
-		changed := changedFiles(worktree)
+		changed := changedFilesFromBase(worktree, taskBase)
 		if allowed, _ := toStringSlice(data["allowed_paths"]); len(allowed) > 0 {
 			if violations := scopeViolations(changed, allowed); len(violations) > 0 {
 				return outcome, fmt.Errorf("任务 %s 当前改动超出 allowed_paths（%s），拒绝合并", id, strings.Join(violations, ", "))
 			}
 		}
-		if len(changed) > 0 {
-			args := append([]string{"add", "-A", "--"}, changed...)
+		pending := changedFiles(worktree)
+		if len(pending) > 0 {
+			args := append([]string{"add", "-A", "--"}, pending...)
 			if p := git(worktree, 60*time.Second, args...); p.code != 0 {
 				return outcome, fmt.Errorf("暂存任务改动失败：%s", strings.TrimSpace(firstNonEmpty(p.stderr, p.stdout)))
 			}
@@ -2331,6 +2351,14 @@ func mergeTask(project, id string, cleanup bool) (mergeOutcome, error) {
 			if p := git(worktree, 60*time.Second, commitArgs...); p.code != 0 {
 				return outcome, fmt.Errorf("提交任务改动失败：%s", strings.TrimSpace(firstNonEmpty(p.stderr, p.stdout)))
 			}
+		}
+	}
+	// Re-check the complete base..branch range even when the worktree is
+	// missing. This catches committed out-of-scope files at merge time.
+	scopeFiles := changedFilesBetween(project, taskBase, branch)
+	if allowed, _ := toStringSlice(data["allowed_paths"]); len(allowed) > 0 {
+		if violations := scopeViolations(scopeFiles, allowed); len(violations) > 0 {
+			return outcome, fmt.Errorf("任务 %s 的已提交改动超出 allowed_paths（%s），拒绝合并", id, strings.Join(violations, ", "))
 		}
 	}
 	if p := git(project, 30*time.Second, "rev-list", "--count", base+".."+branch); strings.TrimSpace(p.stdout) == "0" {
@@ -2969,7 +2997,7 @@ options:
 `,
 	"init": `usage: muserquest init [-h] [--name NAME] [--agent <worker>]
                        [--model MODEL] [--base-branch BASE_BRANCH]
-                       [--no-git]
+                       [--no-git] [--trust-existing-state]
                        path
 
 positional arguments:
@@ -2982,6 +3010,8 @@ options:
   --model MODEL         项目默认模型；省略时交互选择（非交互创建必须指定）
   --base-branch BASE_BRANCH
   --no-git
+  --trust-existing-state
+                        显式信任并保留未注册目录里已有的 .muserquest 状态（默认隔离）
 `,
 	"enqueue": `usage: muserquest enqueue [-h] [--task-file TASK_FILE] [--title TITLE]
                           [--prompt PROMPT] [--agent <worker>]
@@ -3232,7 +3262,7 @@ func run(args []string) int {
 		p, err := parseFlags(rest, map[string]flagSpec{
 			"name": {kind: "string"}, "agent": agentChoice,
 			"model": {kind: "string"}, "base-branch": {kind: "string"},
-			"no-git": {kind: "bool"},
+			"no-git": {kind: "bool"}, "trust-existing-state": {kind: "bool"},
 		})
 		if err != nil {
 			return fail(err)
@@ -3243,6 +3273,7 @@ func run(args []string) int {
 		o := initOptions{
 			path: p.positional[0], name: p.flags["name"], agent: p.flags["agent"],
 			model: p.flags["model"], baseBranch: "main", noGit: p.bools["no-git"],
+			trustExistingState: p.bools["trust-existing-state"],
 		}
 		if v, ok := p.flags["base-branch"]; ok {
 			o.baseBranch = v

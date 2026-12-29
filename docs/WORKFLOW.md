@@ -1,7 +1,7 @@
 # MuserQuest 工作流
 
 ## 初始化顺序
-1. 选择执行 Worker（只支持 CLI 型）：Codex / Claude Code（桌面端内置二进制自动检测）/ Gemini / OpenCode / 自定义 CLI；未安装的内置 CLI 通过官方渠道自动安装。
+1. 选择执行 Worker（只支持 CLI 型）：Codex CLI / Claude Code / Gemini CLI / OpenCode / 自定义 CLI；未安装的内置 CLI 通过官方渠道自动安装。
 2. 选择项目默认模型：优先使用 Worker 报告的可用模型，同时列出项目当前模型和已使用模型。
 3. 检测依赖：Git、所选 Worker（CLI 登录）、MuserQuest Bridge。
 4. 指定或创建本地项目目录；非空目录只导入，不覆盖。

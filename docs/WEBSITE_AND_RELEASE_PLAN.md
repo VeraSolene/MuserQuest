@@ -24,20 +24,20 @@
 2. 先分析后开发：可行性 → 需求 → UI/UX → 计划 → 派工 → 审查。
 3. 模型路由：简单任务不用高档模型，失败后逐级升级。
 4. 安全隔离：任务分支、独立 worktree、允许范围强制检查、验收命令、结果日志。
-5. 跨平台：Windows、Linux、macOS；Codex CLI / Claude CLI 可选。
+5. 跨平台：Windows、Linux、macOS；Codex CLI / Claude Code 可选。
 
 非目标（首版不承诺）：
 
 - 不做云端托管 Agent 平台。
 - 不替用户保存密码、Token、API Key。
 - 不自动执行生产部署、支付、发布、删除和数据库迁移。
-- 不保证所有 Agent 桌面端都能自动派工；自动派工以 CLI 为准。
+- Worker 以 CLI 为唯一执行形态，桌面端应用不作为 Worker。
 
 ## 2. 推荐发布路线
 
 ### 阶段 A：发布前验证（必须先完成）
 
-- [x] Mac 实机安装 v0.2.2，运行 `muserquest doctor`（2026-12-28 通过：macOS 25.6.0 / Python 3.15.3 / Git 2.98.0 / Codex CLI 0.180.0；GitHub CLI、Claude CLI 未安装不阻塞；PATH 需手动补 `~/.local/bin`）
+- [x] Mac 实机安装 v0.2.2，运行 `muserquest doctor`（2026-12-28 通过：macOS 25.6.0 / Git 2.98.0 / Codex CLI 0.180.0；GitHub CLI、Claude Code 未安装不阻塞；PATH 需手动补 `~/.local/bin`）
 - [x] Mac 真实 Codex 任务全流程：init 本地项目 → enqueue → run-once → 结果审查（2026-12-28 通过：任务 20261228055235-72f19e，gpt-6.2-sol/low，status=needs_review，验收 exit_code=0，changed_files 仅 HELLO.md，scope_violations 为空，main 未被改动）
 - [x] 结果报告改进：diff_stat 已能统计未跟踪新文件（v0.3.0，模拟安装验证 `HELLO.md | 1 + (new file)`）
 - [ ] Windows 实机安装 v0.2.2，运行 `muserquest doctor`
@@ -142,7 +142,7 @@ MuserQuest
 - [ ] README 中文完整，英文摘要完整
 - [ ] 教程与当前命令一致：`muserquest`
 - [ ] 官网链接统一为 https://muser.quest
-- [ ] 明确当前限制：Mac/Windows 实机验证状态、桌面端与 CLI 区别
+- [ ] 明确当前限制：Mac/Windows 实机验证状态、支持的 Worker CLI 范围
 - [ ] 安全说明明确：任务文件和验收命令会在本机执行
 
 ### 社区

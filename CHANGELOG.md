@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+- 导入隔离：`init` 对尚未在本机注册的目录默认把已有 `.muserquest` 隔离到 `.muserquest.imported-<时间>`，避免执行仓库带入的配置、任务或 PM 请求；`--trust-existing-state` 才能显式保留。新项目默认忽略 `.muserquest/config.json`；被 Git 跟踪的队列任务和 PM 请求会被隔离，项目配置中的 `agent_commands` / `worker_sandbox` 仅在 `.muserquest/config.json` 未被 Git 跟踪时生效。
+- 提交范围校验：任务记录起始提交 `base_commit`；完成时、结果摘要和合并前复核都从该提交计算改动，覆盖 Worker 自行提交的内容。验收失败、取消或超时结果也报告实际改动，任务提示明确要求 Worker 不自行 commit。
+- Claude Code 非交互运行显式使用 `--permission-mode acceptEdits`、`--setting-sources user` 和 `--strict-mcp-config`，修复 Worker 可能无法编辑文件的问题，并避免加载仓库自带的 hooks/MCP。
+- 中断任务恢复：Bridge 启动和轮询时把失去所有者的 `running` 记录标记为 `interrupted`（已请求取消的标记为 `cancelled`），保留 worktree 与日志，不自动重跑；仍由存活 Bridge 或 Worker 持有的任务不会被误回收。
+- macOS Worker 隔离增强：默认阻止读取 `MUSERQUEST_HOME`，并阻止写入 shell 启动文件、`~/.local/bin` 与 LaunchAgents；网络和其他路径读取仍是已披露的限制。
+- Worker 探测只保留 CLI：移除 Codex/Claude 桌面端内置二进制探测及相关测试，`doctor` 只报告 CLI 来源。
+- 新增导入隔离、被跟踪的配置/任务/PM 请求、Worker 自行提交、合并前范围复核、中断恢复、Claude 参数和沙箱策略的回归测试；README、教程、PM 协议与命令审计同步更新。
+
 ## 0.10.1 - 2026-12-28
 - 修复验收阶段沙箱缺口：在 macOS `worker_sandbox` 生效时，验收命令现在与 Worker 共享同一份写入隔离，不能再借由 Worker 修改过的测试脚本写入当前项目根、其他已注册项目的 PM 收件箱或 `MUSERQUEST_HOME`。验收仍可在任务 worktree 内写测试输出、使用系统临时目录和读取正常工作区。
 - 新增验收逃逸回归测试，并同步 PM 协议、教程、README、英文 README、命令审计、工作流和 Skill 的说明；本机验证依赖仍为同一隔离配置。

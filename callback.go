@@ -82,7 +82,7 @@ func newCallbackToken() string {
 
 var terminalStatuses = map[string]bool{
 	"needs_review": true, "failed": true, "cancelled": true,
-	"acceptance_failed": true, "scope_violation": true,
+	"acceptance_failed": true, "scope_violation": true, "interrupted": true,
 }
 
 // callbackRecordPath is the private local record Muse reads to verify a
@@ -191,7 +191,7 @@ func buildRouteSafeBlock(project, taskID, status string) string {
 		next = "读取本地状态中的 blocked_reason，按 PM 协议决定等待、取消或重新派工。"
 	case "cancelled":
 		next = "任务已取消；读取本地结果，按用户指示决定是否重新派工。"
-	case "failed", "acceptance_failed", "scope_violation":
+	case "failed", "acceptance_failed", "scope_violation", "interrupted":
 		next = "读取本地结果和日志，按 PM 协议决定返工、重新派工或请用户处理。"
 	default:
 		next = "读取本地状态和审查材料，按 PM 协议继续。"

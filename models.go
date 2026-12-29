@@ -183,7 +183,7 @@ func workerExecutable(cfg jsonMap, agent string) string {
 	if tmpl, ok := agentCommand(cfg, agent); ok && len(tmpl) > 0 {
 		binary = tmpl[0]
 	}
-	if path, _, ok := detectWorkerBinary(agent, binary); ok {
+	if path, ok := detectWorkerBinary(agent, binary); ok {
 		return path
 	}
 	return ""

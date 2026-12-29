@@ -27,3 +27,13 @@ func killProcessGroup(pid int, force bool) error {
 	}
 	return nil
 }
+
+// processAlive reports whether a PID currently exists. Signal 0 performs
+// the permission/ existence check without delivering a signal.
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || err == syscall.EPERM
+}

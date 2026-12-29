@@ -44,6 +44,8 @@ Every task has an explicit scope, acceptance commands, branch and review record.
 
 Workers run as command-line tools and require their own official login. Models are managed by each CLI. Project creation can select a default model from the Worker model catalog, and individual tasks can override the Worker and model.
 
+Claude Code runs non-interactively in `acceptEdits` mode, which auto-approves file edits; other tool permissions follow your user-level Claude Code settings. Project hooks and MCP configuration are not loaded. New projects ignore `.muserquest/config.json` by default; project-level `agent_commands` and `worker_sandbox` only take effect when it is untracked by Git. Put shared custom Workers in the global config.
+
 ## Installation
 
 One command. The installer detects your platform, downloads the matching binary and verifies its SHA256:
@@ -76,7 +78,7 @@ muserquest init ~/muserquest/projects/MyApp
 muserquest service install
 ```
 
-`init` selects the default Worker and model interactively and creates a local Git repository with project state. Then tell MuserQuest what you want to build:
+`init` selects the default Worker and model interactively and creates a local Git repository with project state. If the target directory is not registered on this machine and already contains `.muserquest`, `init` first quarantines the old state to `.muserquest.imported-<time>` and starts fresh; pass `--trust-existing-state` only when you trust it. Then tell MuserQuest what you want to build:
 
 ```text
 /muserquest I want to build ...
@@ -119,11 +121,14 @@ Bridge validates the state machine, scope and code fingerprint, then writes `sta
 ## Security model
 
 - Every task runs in its own Git worktree; the default branch is untouched until merge.
-- Bridge enforces `allowed_paths`, acceptance commands, scope checks and a trial merge.
+- Bridge computes all changes from the task's starting commit (including commits made by the Worker) and enforces `allowed_paths`, acceptance commands, scope checks and a pre-merge recheck.
 - Approval is bound to a code fingerprint; code changes after approval invalidate it.
-- On macOS, Codex CLI and OpenCode Workers and their acceptance commands run with targeted `sandbox-exec` write containment by default, blocking writes to project state, other registered projects and `MUSERQUEST_HOME`. Configure `worker_sandbox` to disable or explicitly enable it.
-- Task files, acceptance commands and PM requests are local code-execution authority. Only run trusted tasks and never put passwords, tokens or private keys into requests, prompts or logs.
-- This is not a complete system sandbox. Linux, Windows and other Workers have no equivalent write containment by default. Use a container, VM or separate system account for untrusted code.
+- Existing `.muserquest` state in an unregistered directory is quarantined as a whole; queue tasks and PM requests tracked by Git are quarantined and never executed. Tracked project `agent_commands` / `worker_sandbox` are ignored.
+- `forbidden` is prompt text only and is not enforced; use `allowed_paths` for hard limits.
+- On macOS, Codex CLI and OpenCode Workers and their acceptance commands use `sandbox-exec` by default: writes are blocked for the project root, other registered projects and `MUSERQUEST_HOME`; reads of `MUSERQUEST_HOME` are blocked; shell startup files, `~/.local/bin` and LaunchAgents are write-protected. Codex's internal `workspace-write` sandbox is replaced by this outer profile; except for those restrictions, reads and writes elsewhere and network access remain available. Adjust it explicitly with `worker_sandbox`.
+- Task files, acceptance commands and PM requests are local code-execution authority. PM requests have no authentication, and an unsandboxed Worker can also write project files. Only run trusted tasks and never put passwords, tokens or private keys into requests, prompts or logs.
+- This is not a complete system sandbox. Linux, Windows and other Workers have no equivalent protection by default. Use a container, VM or separate system account for untrusted code.
+- The installer's SHA256 checksums and binaries come from the same release source. They verify download consistency only; releases currently have no independent signature.
 
 ## Documentation
 

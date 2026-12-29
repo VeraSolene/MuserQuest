@@ -255,7 +255,7 @@ func TestServiceFileEscaping(t *testing.T) {
 	}
 }
 
-// --- 0.4.0: local-by-default, CLI-only workers, desktop detection ---
+// --- 0.4.0: local-by-default, CLI-only workers ---
 
 func TestInitDefaultLocalNoGitHub(t *testing.T) {
 	env := testEnv(t)
@@ -369,80 +369,6 @@ func writeFakeExe(t *testing.T, path, version string) {
 	}
 }
 
-func TestDesktopCandidatePaths(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "home")
-	// Claude macOS: versioned dir under Application Support, newest wins,
-	// non-executable files are skipped.
-	base := filepath.Join(home, "Library", "Application Support", "Claude", "claude-code")
-	writeFakeExe(t, filepath.Join(base, "1.9.0", "claude"), "claude 1.9")
-	writeFakeExe(t, filepath.Join(base, "1.10.0", "claude"), "claude 1.10")
-	// A newer but non-executable file must not win.
-	plain := filepath.Join(base, "2.0.0", "claude")
-	if err := os.MkdirAll(filepath.Dir(plain), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(plain, []byte("not executable"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cands := desktopCandidatesFor("darwin", home, "", "", "claude")
-	if len(cands) == 0 || cands[0].glob == "" {
-		t.Fatalf("claude darwin candidates: %+v", cands)
-	}
-	if runtime.GOOS != "windows" {
-		// The darwin layout has no .exe extension; executable-bit checks
-		// only apply on Unix hosts.
-		if hit := globLatestExecutable(cands[0].glob); !strings.Contains(hit, "1.10.0") {
-			t.Fatalf("glob must pick newest executable version, got %s", hit)
-		}
-	}
-	// Codex Windows: WindowsApps versioned package dir.
-	pf := filepath.Join(t.TempDir(), "Program Files")
-	winBase := filepath.Join(pf, "WindowsApps")
-	writeFakeExe(t, filepath.Join(winBase, "OpenAI.Codex_1.9.0_x64", "app", "resources", "codex.exe"), "codex 1.9")
-	writeFakeExe(t, filepath.Join(winBase, "OpenAI.Codex_1.10.0_x64", "app", "resources", "codex.exe"), "codex 1.10")
-	cands = desktopCandidatesFor("windows", "", "", pf, "codex")
-	if len(cands) != 1 || cands[0].glob == "" {
-		t.Fatalf("codex windows candidates: %+v", cands)
-	}
-	if runtime.GOOS == "windows" {
-		if hit := globLatestExecutable(cands[0].glob); !strings.Contains(hit, "1.10.0") {
-			t.Fatalf("windows glob newest, got %s", hit)
-		}
-	}
-	// Claude Windows: %APPDATA%\Claude\claude-code\*\claude.exe
-	appData := filepath.Join(t.TempDir(), "AppData", "Roaming")
-	cands = desktopCandidatesFor("windows", "", appData, "", "claude")
-	if len(cands) != 1 || !strings.Contains(cands[0].glob, "claude-code") {
-		t.Fatalf("claude windows candidates: %+v", cands)
-	}
-	// Codex macOS: exact Codex.app path + ChatGPT.app bundle search.
-	cands = desktopCandidatesFor("darwin", home, "", "", "codex")
-	if len(cands) != 2 || cands[0].exact != "/Applications/Codex.app/Contents/Resources/codex" || cands[1].bundle != "/Applications/ChatGPT.app" {
-		t.Fatalf("codex darwin candidates: %+v", cands)
-	}
-	// Gemini/OpenCode have no desktop-bundled concept.
-	for _, name := range []string{"gemini", "opencode"} {
-		if got := desktopCandidatesFor("darwin", home, "", "", name); got != nil {
-			t.Fatalf("%s must have no desktop candidates: %+v", name, got)
-		}
-	}
-}
-
-func TestFindInBundleLimitedDepth(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("bundle search is a macOS .app concept; fake binaries have no .exe extension")
-	}
-	root := filepath.Join(t.TempDir(), "ChatGPT.app")
-	writeFakeExe(t, filepath.Join(root, "Contents", "Resources", "codex"), "codex desktop")
-	writeFakeExe(t, filepath.Join(root, "Contents", "Frameworks", "Deep", "codex"), "codex deep")
-	if hit := findInBundle(root, "codex", 6); !strings.Contains(hit, "Resources") {
-		t.Fatalf("shallowest bundle match must win, got %s", hit)
-	}
-	if hit := findInBundle(root, "nosuchbin", 6); hit != "" {
-		t.Fatalf("missing binary must return empty, got %s", hit)
-	}
-}
-
 func TestDetectWorkerBinaryPathFirst(t *testing.T) {
 	binDir := filepath.Join(t.TempDir(), "bin")
 	name := "codex"
@@ -451,18 +377,12 @@ func TestDetectWorkerBinaryPathFirst(t *testing.T) {
 	}
 	writeFakeExe(t, filepath.Join(binDir, name), "codex-cli 9.9.9")
 	t.Setenv("PATH", binDir)
-	path, source, ok := detectWorkerBinary("codex", "codex")
-	if !ok || source != sourceCLI || !strings.HasPrefix(path, binDir) {
-		t.Fatalf("PATH binary must win: path=%s source=%s ok=%v", path, source, ok)
+	path, ok := detectWorkerBinary("codex", "codex")
+	if !ok || !strings.HasPrefix(path, binDir) {
+		t.Fatalf("PATH binary must win: path=%s ok=%v", path, ok)
 	}
-	if got := formatWorkerDetail(sourceDesktop, "/Applications/Codex.app/Contents/Resources/codex", "codex 1.0"); !strings.Contains(got, "桌面端内置") || !strings.Contains(got, "/Applications/Codex.app") {
-		t.Fatalf("desktop detail: %s", got)
-	}
-	if got := formatWorkerDetail(sourceCLI, path, "codex 9.9"); !strings.HasPrefix(got, "CLI：") {
-		t.Fatalf("cli detail: %s", got)
-	}
-	// Unknown custom binary: not found, no desktop fallback.
-	if _, _, ok := detectWorkerBinary("custom", "muserquest-nosuch-binary-xyz"); ok {
+	// Unknown custom binary: not found; desktop bundles are not searched.
+	if _, ok := detectWorkerBinary("custom", "muserquest-nosuch-binary-xyz"); ok {
 		t.Fatal("unknown binary must not be detected")
 	}
 }

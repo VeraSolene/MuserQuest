@@ -30,9 +30,17 @@
 
 ## Worker 写入隔离（v0.10.0 新增）
 
-- macOS 默认 `worker_sandbox: "auto"` 对 Codex/OpenCode 的 Worker 与验收命令外层启用 `sandbox-exec`；阻止写入当前项目根（worktree 与其 Git 目录除外）、其他已注册项目和 `MUSERQUEST_HOME`。验收可能执行 Worker 改过的测试脚本，必须在同一隔离内运行。
+- macOS 默认 `worker_sandbox: "auto"` 对 Codex/OpenCode 的 Worker 与验收命令外层启用 `sandbox-exec`；阻止写入当前项目根（worktree 与其 Git 目录除外）、其他已注册项目和 `MUSERQUEST_HOME`，阻止读取 `MUSERQUEST_HOME`，并阻止写入 shell 启动文件、`~/.local/bin` 和 `~/Library/LaunchAgents`。验收可能执行 Worker 改过的测试脚本，必须在同一隔离内运行。
 - Codex 的内部沙箱在外部隔离下自动关闭以避免嵌套；OpenCode 直接使用外部隔离。`"off"` 可关闭，其他 Worker 可用 `"macos-sandbox-exec"` 显式启用。
-- 该功能不是完整桌面沙箱：读取不限制，Linux/Windows 默认无同等隔离；文件只读访问、缓存与网络能力保持原样。
+- 该功能不是完整桌面沙箱：网络以及上述之外的其他路径读写仍开放，Linux/Windows 与默认未隔离的 Worker 无同等保护。
+
+## 导入状态与提交范围校验（未发布）
+
+- `init` 对尚未注册的目录默认隔离已有的 `.muserquest` 到 `.muserquest.imported-<时间>`，不读取其配置、队列、PM 请求或 worktree；`--trust-existing-state` 是显式信任开关。已注册项目重新 `init` 保留本地状态。
+- Bridge 会隔离被 Git 跟踪的队列任务与 PM 请求。项目 `.muserquest/config.json` 默认被忽略；其中的 `agent_commands` 和 `worker_sandbox` 只在配置文件未被 Git 跟踪时生效；共享自定义 Worker 使用全局配置。
+- 任务结果记录起始提交 `base_commit`；完成时和合并前都从该提交计算改动、范围违规和 diff 摘要，覆盖 Worker 自行提交的改动。`forbidden` 只是 prompt 文本，不参与强制拦截。
+- Claude Code 的非交互命令显式使用 `--permission-mode acceptEdits`、`--setting-sources user`、`--strict-mcp-config`；项目级 hooks/MCP 不加载，用户级权限设置仍然生效。
+- Bridge 启动/轮询会把失去所有者的 running 记录标记为 `interrupted`（或按取消标记为 `cancelled`），保留 worktree 与日志，不自动重跑；仍由存活 Bridge 或 Worker 持有的任务不会被误回收。
 
 ## PM Coordinator（v0.8.0 新增）
 

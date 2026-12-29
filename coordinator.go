@@ -6,7 +6,7 @@ package main
 //
 //	queued -> running -> needs_review -> approved -> merged
 //	                  |               -> rejected (rework is a new task)
-//	                  -> failed / cancelled / acceptance_failed / scope_violation
+//	                  -> failed / cancelled / acceptance_failed / scope_violation / interrupted
 //	queued -> cancelled / blocked
 //	queued -> failed (a malformed queue file that cannot be normalized)
 //	blocked -> queued (dependency became active again or merged) / cancelled
@@ -37,7 +37,7 @@ import (
 var taskTransitions = map[string][]string{
 	"":                  {"queued"},
 	"queued":            {"running", "failed", "cancelled", "blocked"},
-	"running":           {"needs_review", "failed", "cancelled", "acceptance_failed", "scope_violation"},
+	"running":           {"needs_review", "failed", "cancelled", "acceptance_failed", "scope_violation", "interrupted"},
 	"needs_review":      {"approved", "rejected"},
 	"approved":          {"merged", "approved", "rejected"},
 	"rejected":          {},
@@ -46,6 +46,7 @@ var taskTransitions = map[string][]string{
 	"cancelled":         {},
 	"acceptance_failed": {},
 	"scope_violation":   {},
+	"interrupted":       {},
 	"blocked":           {"queued", "cancelled"},
 }
 
@@ -60,7 +61,7 @@ func validTransition(from, to string) bool {
 
 func isTerminalStatus(status string) bool {
 	switch status {
-	case "rejected", "merged", "failed", "cancelled", "acceptance_failed", "scope_violation":
+	case "rejected", "merged", "failed", "cancelled", "acceptance_failed", "scope_violation", "interrupted":
 		return true
 	}
 	return false
@@ -446,7 +447,7 @@ func dependencyOutcome(project, id string) string {
 		status == "needs_review", status == "approved":
 		return "waiting"
 	}
-	// rejected/failed/cancelled/acceptance_failed/scope_violation/blocked:
+	// rejected/failed/cancelled/acceptance_failed/scope_violation/interrupted/blocked:
 	// only a rework chain that reaches merged can satisfy the dependency.
 	return reworkOutcome(project, id)
 }
