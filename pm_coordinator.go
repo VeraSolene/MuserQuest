@@ -125,6 +125,13 @@ func processPMRequests(project string) int {
 		if strings.HasPrefix(base, ".") {
 			continue
 		}
+		// Never follow a symlink or other non-regular object placed in the
+		// inbox. The PM protocol is a regular-file contract; rejecting it
+		// keeps request parsing from reading files outside the project.
+		info, err := os.Lstat(reqPath)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
 		id := strings.TrimSuffix(base, ".json")
 		if !validTaskID(id) {
 			continue
@@ -184,10 +191,12 @@ func handlePMRequest(project, requestID, action string, raw jsonMap) (jsonMap, e
 		return pmReview(project, raw)
 	case "merge":
 		return pmMerge(project, raw)
+	case "cancel":
+		return pmCancel(project, raw)
 	case "":
-		return nil, fmt.Errorf("缺少 action（支持 dispatch/review/merge）")
+		return nil, fmt.Errorf("缺少 action（支持 dispatch/review/merge/cancel）")
 	default:
-		return nil, fmt.Errorf("未知 action：%s（支持 dispatch/review/merge）", action)
+		return nil, fmt.Errorf("未知 action：%s（支持 dispatch/review/merge/cancel）", action)
 	}
 }
 
@@ -313,10 +322,30 @@ func pmReview(project string, raw jsonMap) (jsonMap, error) {
 		}
 		opts.rework = true
 	}
+	mergeAfterApprove, _ := raw["merge"].(bool)
+	if mergeAfterApprove && !opts.approve {
+		return nil, fmt.Errorf("merge 只能与 approve 一起使用")
+	}
+	cleanup, _ := raw["cleanup"].(bool)
 	outcome, err := applyReview(project, id, opts)
 	result := pmResultMap(outcome)
 	if err != nil {
 		return result, err
+	}
+	if mergeAfterApprove {
+		merged, mergeErr := mergeTask(project, id, cleanup)
+		result["merge_requested"] = true
+		if mergeErr != nil {
+			// The approval itself is already durable. Keep that outcome
+			// visible so the caller can issue a fresh merge request after
+			// fixing the reported merge problem.
+			result["merge_error"] = mergeErr.Error()
+			return result, mergeErr
+		}
+		result["merge_status"] = merged.Status
+		result["base_branch"] = merged.BaseBranch
+		result["merged_commit"] = merged.MergedCommit
+		result["cleanup"] = merged.Cleanup
 	}
 	return result, nil
 }
@@ -332,6 +361,21 @@ func pmMerge(project string, raw jsonMap) (jsonMap, error) {
 		return nil, err
 	}
 	return pmResultMap(out), nil
+}
+
+// pmCancel cancels a queued, blocked or running task through the same
+// coordinator logic used by the CLI. Unlike CLI cancel it returns a
+// structured outcome and is safe to retry for an already-cancelled task.
+func pmCancel(project string, raw jsonMap) (jsonMap, error) {
+	id := getString(raw, "task_id", "")
+	if !validTaskID(id) {
+		return nil, fmt.Errorf("task_id 缺失或格式不合法")
+	}
+	outcome, err := cancelTask(project, id)
+	if err != nil {
+		return nil, err
+	}
+	return pmResultMap(outcome), nil
 }
 
 // writePMStatus refreshes the manager-readable project snapshot. It
@@ -367,13 +411,31 @@ func writePMStatus(project string) {
 			}
 			if deps, _ := toStringSlice(data["depends_on"]); len(deps) > 0 {
 				view["depends_on"] = stringsToAny(deps)
-				view["dependency_state"] = dependencyState(project, data)
+				// Once a task is terminal its dependency state is no longer
+				// actionable. In particular, a merged task must not keep a
+				// stale "ready" marker forever.
+				if !isTerminalStatus(status) {
+					state := dependencyState(project, data)
+					view["dependency_state"] = state
+					if dep, ok := strings.CutPrefix(state, "waiting:"); ok {
+						if reworkID := activeReworkTask(project, dep); reworkID != "" {
+							view["waiting_rework_task"] = reworkID
+						}
+					}
+				}
 			}
 			if reason := getString(data, "blocked_reason", ""); reason != "" {
 				view["blocked_reason"] = reason
 			}
 			if reworkOf := getString(data, "rework_of", ""); reworkOf != "" {
 				view["rework_of"] = reworkOf
+			}
+			if status == "rejected" {
+				if mergedID := mergedReworkTask(project, id); mergedID != "" {
+					view["superseded_by"] = mergedID
+				} else if activeID := activeReworkTask(project, id); activeID != "" {
+					view["rework_in_progress"] = activeID
+				}
 			}
 			if n, ok := toInt(data["rework_round"]); ok && n > 0 {
 				view["rework_round"] = n
@@ -407,16 +469,23 @@ func writePMStatus(project string) {
 	}
 	pending, _ := filepath.Glob(filepath.Join(pmRequestsDir(project), "*.json"))
 	processing, _ := filepath.Glob(filepath.Join(pmProcessingDir(project), "*.json"))
+	cfg := loadProjectConfigRaw(project)
 	status := jsonMap{
 		"api_version":         pmAPIVersion,
 		"project":             project,
 		"generated_at":        now(),
+		"default_worker":      getString(cfg, "agent", ""),
+		"default_model":       getString(cfg, "default_model", ""),
 		"task_count":          len(tasks),
 		"counts":              counts,
 		"pending_requests":    len(pending),
 		"processing_requests": len(processing),
 		"tasks":               tasks,
 		"recent_events":       jsonMapsToAny(readEvents(project, 20)),
+	}
+	if inventory, ok := readJSON(modelInventoryPath(project), nil).(jsonMap); ok {
+		status["model_catalog"] = modelInventoryPath(project)
+		status["model_catalog_generated_at"] = getString(inventory, "generated_at", "")
 	}
 	_ = writeJSON(pmStatusPath(project), status)
 }

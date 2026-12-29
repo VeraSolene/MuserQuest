@@ -33,7 +33,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.8.1"
+const version = "0.9.0"
 
 //go:embed templates/*.md
 var templateFS embed.FS
@@ -2078,20 +2078,26 @@ func cancelledResult(project string, task jsonMap, note string) taskResult {
 	return result
 }
 
-func cmdCancel(project, id string) int {
+type cancelOutcome struct {
+	TaskID           string `json:"task_id"`
+	Status           string `json:"status"`
+	FromStatus       string `json:"from_status,omitempty"`
+	AlreadyCancelled bool   `json:"already_cancelled,omitempty"`
+}
+
+// cancelTask performs cancellation without printing so the CLI and PM
+// Coordinator can share the same state transition. It keeps worktrees and
+// logs for inspection and returns a structured outcome on success.
+func cancelTask(project, id string) (cancelOutcome, error) {
+	var outcome cancelOutcome
 	project = absPath(project)
-	if !validTaskID(id) {
-		fmt.Println("任务 id 格式不合法。")
-		return 2
-	}
 	dirs := ensureProjectDirs(project)
 	if data, ok := loadResultMap(project, id); ok {
 		if getString(data, "status", "") == "cancelled" {
-			fmt.Printf("任务 %s 已经是 cancelled 状态。\n", id)
-			return 0
+			return cancelOutcome{TaskID: id, Status: "cancelled", AlreadyCancelled: true}, nil
 		}
-		fmt.Printf("任务 %s 已完成（状态 %s），不能取消。\n", id, getString(data, "status", "?"))
-		return 1
+		return outcome, fmt.Errorf("任务 %s 已完成（状态 %s），不能取消",
+			id, getString(data, "status", "?"))
 	}
 	queuePath := filepath.Join(dirs.queue, id+".json")
 	runningPath := filepath.Join(dirs.running, id+".json")
@@ -2118,15 +2124,13 @@ func cmdCancel(project, id string) int {
 				writePMStatus(project)
 				notifyCallback(project, task, result)
 				_ = os.Remove(tmp)
-				fmt.Printf("任务 %s 已取消（排队中，未执行）。\n", id)
-				return 0
+				return cancelOutcome{TaskID: id, Status: "cancelled", FromStatus: from}, nil
 			}
 			_ = os.Remove(tmp) // claimed concurrently; running copy wins
 		}
 	}
 	if !fileExists(runningPath) {
-		fmt.Printf("任务 %s 不存在（不在队列、运行中或结果中）。\n", id)
-		return 1
+		return outcome, fmt.Errorf("任务 %s 不存在（不在队列、运行中或结果中）", id)
 	}
 	// Running: set the cancel flag first (executeTask checks it and
 	// forces status=cancelled), then re-check state before killing so
@@ -2137,8 +2141,8 @@ func cmdCancel(project, id string) int {
 	}
 	if data, ok := loadResultMap(project, id); ok && getString(data, "status", "") != "cancelled" {
 		_ = os.Remove(flag)
-		fmt.Printf("任务 %s 已完成（状态 %s），不能取消。\n", id, getString(data, "status", "?"))
-		return 1
+		return outcome, fmt.Errorf("任务 %s 已完成（状态 %s），不能取消",
+			id, getString(data, "status", "?"))
 	}
 	task, _ := readJSON(runningPath, jsonMap{}).(jsonMap)
 	pid, hasPID := toInt(task["worker_pid"])
@@ -2157,11 +2161,10 @@ func cmdCancel(project, id string) int {
 	for time.Now().Before(deadline) {
 		if data, ok := loadResultMap(project, id); ok {
 			if getString(data, "status", "") == "cancelled" {
-				fmt.Printf("任务 %s 已取消（运行中已终止，worktree 与日志保留供审查）。\n", id)
-				return 0
+				return cancelOutcome{TaskID: id, Status: "cancelled", FromStatus: "running"}, nil
 			}
-			fmt.Printf("任务 %s 已完成（状态 %s），不能取消。\n", id, getString(data, "status", "?"))
-			return 1
+			return outcome, fmt.Errorf("任务 %s 已完成（状态 %s），不能取消",
+				id, getString(data, "status", "?"))
 		}
 		if !forced && time.Until(deadline) < 15*time.Second {
 			kill(true)
@@ -2179,7 +2182,27 @@ func cmdCancel(project, id string) int {
 	writePMStatus(project)
 	notifyCallback(project, task, result)
 	_ = os.Remove(runningPath)
-	fmt.Printf("任务 %s 已取消（已发送终止信号并记录结果，worktree 与日志保留）。\n", id)
+	return cancelOutcome{TaskID: id, Status: "cancelled", FromStatus: "running"}, nil
+}
+
+func cmdCancel(project, id string) int {
+	if !validTaskID(id) {
+		fmt.Println("任务 id 格式不合法。")
+		return 2
+	}
+	outcome, err := cancelTask(project, id)
+	if err != nil {
+		fmt.Println(err)
+		return 1
+	}
+	switch {
+	case outcome.AlreadyCancelled:
+		fmt.Printf("任务 %s 已经是 cancelled 状态。\n", id)
+	case outcome.FromStatus == "running":
+		fmt.Printf("任务 %s 已取消（运行中已终止，worktree 与日志保留供审查）。\n", id)
+	default:
+		fmt.Printf("任务 %s 已取消（排队中，未执行）。\n", id)
+	}
 	return 0
 }
 
@@ -2872,13 +2895,13 @@ func cmdService(action string) int {
 // ---- CLI parsing ----
 
 const mainHelp = `usage: muserquest [-h] [--version]
-                  {setup,doctor,init,enqueue,run-once,bridge,service,monitor,review,cancel,merge,cost,callback}
+                  {setup,doctor,init,enqueue,run-once,bridge,service,monitor,models,review,cancel,merge,cost,callback}
                   ...
 
 MuserQuest Bridge
 
 positional arguments:
-  {setup,doctor,init,enqueue,run-once,bridge,service,monitor,review,cancel,merge,cost,callback}
+  {setup,doctor,init,enqueue,run-once,bridge,service,monitor,models,review,cancel,merge,cost,callback}
     setup               选择 Agent 并检查依赖
     doctor              检查 Git 与所选 Worker
     init                指定/创建本地项目目录并导入 MuserQuest
@@ -2887,6 +2910,7 @@ positional arguments:
     bridge              Bridge 守护进程
     service             安装/卸载 Bridge 后台服务（macOS/Linux/Windows）
     monitor             统一实时面板：队列/运行/结果（--once 单次查看）
+    models              刷新项目可用的 Worker 模型目录供 PM 侧聊读取
     review              审查任务：--approve 通过 / --reject 拒绝（可 --rework 自动返工）
     cancel              取消排队中或运行中的任务
     merge               审查通过后合并任务分支到默认分支
@@ -3033,6 +3057,17 @@ options:
   test     发送一封测试邮件
   status   查看配置（不显示密码）
   verify   核对邮件中的任务 id 与一次性令牌
+
+options:
+  -h, --help            show this help message and exit
+`,
+	"models": `usage: muserquest models [-h] [--json] project
+
+探测已安装 Worker 的可用模型，并写入 .muserquest/pm/models.json：
+  --json   同时在标准输出打印完整模型目录
+
+positional arguments:
+  project
 
 options:
   -h, --help            show this help message and exit
@@ -3256,6 +3291,15 @@ func run(args []string) int {
 			o.stuckMinutes = n
 		}
 		return cmdMonitor(p.positional[0], o)
+	case "models":
+		p, err := parseFlags(rest, map[string]flagSpec{"json": {kind: "bool"}})
+		if err != nil {
+			return fail(err)
+		}
+		if len(p.positional) != 1 {
+			return fail(fmt.Errorf("models 需要一个项目路径"))
+		}
+		return cmdModels(p.positional[0], p.bools["json"])
 	case "callback":
 		if len(rest) == 0 {
 			fmt.Fprint(os.Stderr, subHelp["callback"])

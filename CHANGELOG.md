@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0 - 2026-12-28
+- PM Coordinator 新增 `cancel`：可取消 `queued` / `blocked` / `running` 任务，复用 CLI 的进程组终止与结果写入逻辑；重复取消返回成功并标记 `already_cancelled`，已有审查结果的任务不会被取消。`review` 通过时可附加 `"merge": true` 和可选 `"cleanup"`，在记录批准后立即执行同一套指纹、验收、范围、分支和试合并检查；合并失败时批准保留并返回 `merge_error`，可用新的 `merge` 请求继续。
+- PM `status.json` 增加默认 Worker/模型与模型目录元数据；依赖中的任务会显示 `waiting_rework_task`，被拒绝且仍有活动返工链的原任务显示 `rework_in_progress`，返工链合并后显示 `superseded_by`，终态任务不再保留可能过期的 `dependency_state`。
+- 新增 `muserquest models <project> [--json]`：手动探测已安装 Worker 的模型，写入 `.muserquest/pm/models.json`，记录默认值、`installed`、`complete`、`discovery_error` 和各 Worker 的当前/已使用/建议模型。模型目录不会由 Bridge 在轮询周期中自动探测；自定义 CLI 只列出已知模型并提示需手动指定。Skill 文档要求区分 `complete` 与真实账号可用权限，不凭不完整目录编造模型。
+- 回调通知加固：任务完成邮件增加不含令牌、prompt、diff 或日志的 `BEGIN/END MUSERQUEST ROUTE-SAFE` 块；依赖阻塞任务会收到主题为 `[MuserQuest][ROUTE-SAFE]` 的纯路由邮件，不写入令牌核验记录。文档与 Skill 说明只转发路由安全块，且邮件通道仍不会直接触发新的 Muse 侧聊回合。
+- PM 请求边界：Bridge 只接受普通文件，忽略符号链接和其他非普通对象，不跟随其目标；PM 协议明确 `reviewer` 是自述字段、Worker 不是受信任的 PM 写入者，且当前 worktree 不是 OS 级沙箱。需要强隔离时应使用容器、虚拟机或独立系统账号。
+- 测试环境修复：`testEnv` 为进程内测试设置临时 `MUSERQUEST_HOME`，避免 PM 协调器测试把失效路径写入真实用户注册表；已清理此前泄漏到本机注册表的 39 条 `TestPM...` 路径（保留用户已有项目条目）。
+- 文档与技能：PM 协议、教程、命令审计、README/英文 README 和 Muse Skill 同步更新 `cancel`、批准后合并、模型目录、依赖状态字段与路由安全通知；版本更新为 0.9.0。
+
 ## 0.8.1 - 2026-12-28
 - 项目创建流程支持选择 Worker 与项目默认模型：`muserquest init` 在交互模式下列出支持的内置 CLI（Codex CLI、Claude Code、Gemini CLI、OpenCode）及项目/全局配置中的自定义 CLI，并标出已安装状态；选定 Worker 后列出可用模型，优先使用 Worker CLI 实时报告的模型（Codex `debug models`、OpenCode `models`、Gemini `models`），Claude Code 列出官方模型别名，同时合并当前项目模型与用户已使用过的模型，并允许手动输入模型名。`--agent` / `--model` 可跳过对应提示；非交互式创建项目必须提供 `--model`（已有项目配置可沿用）。
 - 新增项目级 `default_model` 配置：省略 `agent`/`model` 的任务使用项目默认 Worker 与模型；任务显式使用其他 Worker 时不会被套用该模型。`init` 会保留已有项目的 Worker/模型默认值。

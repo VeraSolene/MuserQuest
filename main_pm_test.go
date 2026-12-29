@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +44,23 @@ func readPMResponse(t *testing.T, project, id string) jsonMap {
 		t.Fatalf("PM response missing or invalid: %s", path)
 	}
 	return resp
+}
+
+func pmTaskView(t *testing.T, project, id string) jsonMap {
+	t.Helper()
+	snapshot, ok := readJSON(pmStatusPath(project), nil).(jsonMap)
+	if !ok {
+		t.Fatalf("PM status snapshot missing or invalid for %s", project)
+	}
+	items, _ := snapshot["tasks"].([]any)
+	for _, item := range items {
+		view, _ := item.(jsonMap)
+		if getString(view, "id", "") == id {
+			return view
+		}
+	}
+	t.Fatalf("task %s missing from PM status snapshot: %v", id, snapshot)
+	return nil
 }
 
 func TestTaskStateMachineTransitions(t *testing.T) {
@@ -319,6 +338,254 @@ func TestPMCoordinatorDispatchReviewMerge(t *testing.T) {
 	}
 }
 
+func TestPMCancelQueuedAndCompletedTasks(t *testing.T) {
+	env := testEnv(t)
+	project := initFakeProject(t, env, "echo cancel > CANCEL.md")
+	writePMRequest(t, project, "req-cancel-dispatch", jsonMap{
+		"action": "dispatch",
+		"tasks": []any{jsonMap{
+			"id": "CANCEL-QUEUED", "title": "cancel queued PM task", "prompt": "create CANCEL.md",
+			"agent": "fake", "model": "fake-1",
+		}},
+	})
+	if n := processPMRequests(project); n != 1 {
+		t.Fatalf("cancel setup dispatch processed=%d want 1", n)
+	}
+	writePMRequest(t, project, "req-cancel-queued", jsonMap{
+		"action": "cancel", "task_id": "CANCEL-QUEUED",
+	})
+	if n := processPMRequests(project); n != 1 {
+		t.Fatalf("queued cancel processed=%d want 1", n)
+	}
+	resp := readPMResponse(t, project, "req-cancel-queued")
+	if getString(resp, "status", "") != "ok" {
+		t.Fatalf("queued cancel response: %v", resp)
+	}
+	resMap, _ := resp["result"].(jsonMap)
+	if getString(resMap, "status", "") != "cancelled" ||
+		getString(resMap, "from_status", "") != "queued" {
+		t.Fatalf("queued cancel result: %v", resp)
+	}
+	result, ok := loadResultMap(project, "CANCEL-QUEUED")
+	if !ok || getString(result, "status", "") != "cancelled" {
+		t.Fatalf("queued cancel did not write cancelled result: %v", result)
+	}
+	if fileExists(filepath.Join(project, ".muserquest", "queue", "CANCEL-QUEUED.json")) {
+		t.Fatal("cancelled queued task still exists in queue")
+	}
+
+	// Repeating cancel with a fresh request id is an idempotent success.
+	writePMRequest(t, project, "req-cancel-again", jsonMap{
+		"action": "cancel", "task_id": "CANCEL-QUEUED",
+	})
+	if n := processPMRequests(project); n != 1 {
+		t.Fatalf("repeat cancel processed=%d want 1", n)
+	}
+	resp = readPMResponse(t, project, "req-cancel-again")
+	resMap, _ = resp["result"].(jsonMap)
+	if getString(resp, "status", "") != "ok" || resMap["already_cancelled"] != true {
+		t.Fatalf("idempotent cancel response: %v", resp)
+	}
+
+	// A completed task must not be mutated by a late cancel request.
+	writePMRequest(t, project, "req-cancel-done-dispatch", jsonMap{
+		"action": "dispatch",
+		"tasks": []any{jsonMap{
+			"id": "CANCEL-DONE", "title": "completed PM task", "prompt": "create CANCEL.md",
+			"agent": "fake", "model": "fake-1",
+		}},
+	})
+	if n := processPMRequests(project); n != 1 {
+		t.Fatalf("completed setup dispatch processed=%d want 1", n)
+	}
+	if out, code := runCLI(t, env, "run-once", project); code != 0 {
+		t.Fatalf("run-once before cancel completed code=%d out=%s", code, out)
+	}
+	writePMRequest(t, project, "req-cancel-done", jsonMap{
+		"action": "cancel", "task_id": "CANCEL-DONE",
+	})
+	if n := processPMRequests(project); n != 1 {
+		t.Fatalf("completed cancel processed=%d want 1", n)
+	}
+	resp = readPMResponse(t, project, "req-cancel-done")
+	if getString(resp, "status", "") != "error" ||
+		!strings.Contains(getString(resp, "message", ""), "已完成") {
+		t.Fatalf("completed cancel response: %v", resp)
+	}
+	result, _ = loadResultMap(project, "CANCEL-DONE")
+	if getString(result, "status", "") != "needs_review" {
+		t.Fatalf("late cancel changed completed task: %v", result)
+	}
+}
+
+func TestPMCancelRunningTask(t *testing.T) {
+	env := testEnv(t)
+	project := initFakeProject(t, env, "echo started; sleep 30")
+	id := enqueueFake(t, env, project, "long PM task")
+	cmd := exec.Command(testBinary, "run-once", project)
+	cmd.Env = env
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	})
+	runningPath := filepath.Join(project, ".muserquest", "running", id+".json")
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if task, ok := readJSON(runningPath, nil).(jsonMap); ok {
+			if pid, ok := toInt(task["worker_pid"]); ok && pid > 1 {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("worker pid never recorded")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	writePMRequest(t, project, "req-cancel-running", jsonMap{
+		"action": "cancel", "task_id": id,
+	})
+	if n := processPMRequests(project); n != 1 {
+		t.Fatalf("running cancel processed=%d want 1", n)
+	}
+	resp := readPMResponse(t, project, "req-cancel-running")
+	if getString(resp, "status", "") != "ok" {
+		t.Fatalf("running cancel response: %v", resp)
+	}
+	resMap, _ := resp["result"].(jsonMap)
+	if getString(resMap, "status", "") != "cancelled" ||
+		getString(resMap, "from_status", "") != "running" {
+		t.Fatalf("running cancel result: %v", resp)
+	}
+	_ = cmd.Wait()
+	result, ok := loadResultMap(project, id)
+	if !ok || getString(result, "status", "") != "cancelled" {
+		t.Fatalf("running task result after PM cancel: %v", result)
+	}
+	if !fileExists(filepath.Join(project, ".muserquest", "worktrees", id)) {
+		t.Fatal("worktree must be kept after PM cancel")
+	}
+}
+
+func TestPMReviewApproveWithMerge(t *testing.T) {
+	env := testEnv(t)
+	project := initFakeProject(t, env, "echo $(git branch --show-current) > AUTO_MERGE.md")
+	id := enqueueFake(t, env, project, "approve and merge", "--accept", "test -f AUTO_MERGE.md")
+	if out, code := runCLI(t, env, "run-once", project); code != 0 {
+		t.Fatalf("run-once code=%d out=%s", code, out)
+	}
+	// Make the main workspace dirty so approval succeeds but the combined
+	// merge fails explicitly and leaves the approved task retryable.
+	dirty := filepath.Join(project, "DIRTY_FOR_MERGE_TEST.tmp")
+	if err := os.WriteFile(dirty, []byte("dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writePMRequest(t, project, "req-approve-merge-fail", jsonMap{
+		"action": "review", "task_id": id, "decision": "approve",
+		"note": "ok", "reviewer": "Muse test", "merge": true,
+	})
+	if n := processPMRequests(project); n != 1 {
+		t.Fatalf("approve+merge failure processed=%d want 1", n)
+	}
+	resp := readPMResponse(t, project, "req-approve-merge-fail")
+	if getString(resp, "status", "") != "error" ||
+		!strings.Contains(getString(resp, "message", ""), "未提交改动") {
+		t.Fatalf("dirty-main approve+merge response: %v", resp)
+	}
+	resMap, _ := resp["result"].(jsonMap)
+	if getString(resMap, "to_status", "") != "approved" ||
+		getString(resMap, "merge_error", "") == "" {
+		t.Fatalf("approval should remain recorded after merge failure: %v", resp)
+	}
+	result, _ := loadResultMap(project, id)
+	if getString(result, "status", "") != "approved" {
+		t.Fatalf("task should remain approved after merge failure: %v", result)
+	}
+	if fileExists(filepath.Join(project, "AUTO_MERGE.md")) {
+		t.Fatal("failed merge must not copy task output into main")
+	}
+
+	// A fresh request can merge without repeating the semantic approval.
+	if err := os.Remove(dirty); err != nil {
+		t.Fatal(err)
+	}
+	writePMRequest(t, project, "req-merge-after-cleanup", jsonMap{
+		"action": "merge", "task_id": id,
+	})
+	if n := processPMRequests(project); n != 1 {
+		t.Fatalf("retry merge processed=%d want 1", n)
+	}
+	resp = readPMResponse(t, project, "req-merge-after-cleanup")
+	if getString(resp, "status", "") != "ok" {
+		t.Fatalf("retry merge response: %v", resp)
+	}
+	result, _ = loadResultMap(project, id)
+	if getString(result, "status", "") != "merged" || getString(result, "merged_commit", "") == "" {
+		t.Fatalf("task after combined retry merge: %v", result)
+	}
+
+	// A successful combined review+merge performs both transitions.
+	id2 := enqueueFake(t, env, project, "approve and merge second", "--accept", "test -f AUTO_MERGE.md")
+	if out, code := runCLI(t, env, "run-once", project); code != 0 {
+		t.Fatalf("second run-once code=%d out=%s", code, out)
+	}
+	writePMRequest(t, project, "req-approve-merge-ok", jsonMap{
+		"action": "review", "task_id": id2, "decision": "approve",
+		"note": "ok", "reviewer": "Muse test", "merge": true, "cleanup": true,
+	})
+	if n := processPMRequests(project); n != 1 {
+		t.Fatalf("approve+merge success processed=%d want 1", n)
+	}
+	resp = readPMResponse(t, project, "req-approve-merge-ok")
+	if getString(resp, "status", "") != "ok" {
+		t.Fatalf("approve+merge response: %v", resp)
+	}
+	resMap, _ = resp["result"].(jsonMap)
+	if getString(resMap, "to_status", "") != "approved" ||
+		getString(resMap, "merge_status", "") != "merged" ||
+		getString(resMap, "merged_commit", "") == "" || resMap["cleanup"] != true {
+		t.Fatalf("approve+merge result: %v", resp)
+	}
+	result, _ = loadResultMap(project, id2)
+	if getString(result, "status", "") != "merged" {
+		t.Fatalf("second task not merged: %v", result)
+	}
+	if !fileExists(filepath.Join(project, "AUTO_MERGE.md")) {
+		t.Fatal("combined review+merge did not merge task output")
+	}
+}
+
+func TestPMReviewMergeOptionRequiresApproval(t *testing.T) {
+	env := testEnv(t)
+	project := initFakeProject(t, env, "echo merge-flag > MERGE_FLAG.md")
+	id := enqueueFake(t, env, project, "merge flag validation")
+	if out, code := runCLI(t, env, "run-once", project); code != 0 {
+		t.Fatalf("run-once code=%d out=%s", code, out)
+	}
+	writePMRequest(t, project, "req-reject-with-merge", jsonMap{
+		"action": "review", "task_id": id, "decision": "reject",
+		"note": "no", "rework": true, "merge": true,
+	})
+	if n := processPMRequests(project); n != 1 {
+		t.Fatalf("reject+merge processed=%d want 1", n)
+	}
+	resp := readPMResponse(t, project, "req-reject-with-merge")
+	if getString(resp, "status", "") != "error" ||
+		!strings.Contains(getString(resp, "message", ""), "merge 只能与 approve") {
+		t.Fatalf("reject+merge response: %v", resp)
+	}
+	result, _ := loadResultMap(project, id)
+	if getString(result, "status", "") != "needs_review" {
+		t.Fatalf("invalid merge option must not alter task state: %v", result)
+	}
+	if pending := listTaskFiles(filepath.Join(project, ".muserquest", "queue")); len(pending) != 0 {
+		t.Fatalf("invalid reject+merge must not enqueue rework: %v", pending)
+	}
+}
+
 func TestPMDispatchDependenciesAndCycleRejection(t *testing.T) {
 	env := testEnv(t)
 	project := initFakeProject(t, env, "echo dep > DEP.md")
@@ -458,6 +725,43 @@ func TestPMDispatchValidationAndInvalidJSON(t *testing.T) {
 	}
 }
 
+func TestPMInboxRejectsSymlinkRequests(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation may require additional privileges")
+	}
+	env := testEnv(t)
+	project := initFakeProject(t, env, "echo should-not-run > SYMLINK.md")
+	outside := filepath.Join(t.TempDir(), "outside-request.json")
+	if err := writeJSON(outside, jsonMap{
+		"api_version": 1, "request_id": "req-symlink", "action": "dispatch",
+		"tasks": []any{jsonMap{
+			"id": "SYMLINK-TASK", "title": "symlink request", "prompt": "create SYMLINK.md",
+			"agent": "fake", "model": "fake-1",
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(pmRequestsDir(project), "req-symlink.json")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if n := processPMRequests(project); n != 0 {
+		t.Fatalf("symlink request must not be processed, processed=%d", n)
+	}
+	if fileExists(filepath.Join(pmResponsesDir(project), "req-symlink.json")) {
+		t.Fatal("symlink request must not produce a response")
+	}
+	if got := listTaskFiles(filepath.Join(project, ".muserquest", "queue")); len(got) != 0 {
+		t.Fatalf("symlink request must not dispatch tasks: %v", got)
+	}
+	if data, _ := readJSON(outside, jsonMap{}).(jsonMap); getString(data, "request_id", "") != "req-symlink" {
+		t.Fatalf("outside request was modified: %v", data)
+	}
+}
+
 func TestReworkInheritsScopeAndTimeout(t *testing.T) {
 	env := testEnv(t)
 	project := initFakeProject(t, env, "echo reworked > REWORK_SCOPE.md")
@@ -532,7 +836,7 @@ func TestCLIDependsOnWaitsForMergedDependency(t *testing.T) {
 
 func TestDependencyWaitsThroughReworkLineage(t *testing.T) {
 	env := testEnv(t)
-	project := initFakeProject(t, env, "echo lineage > LINEAGE.md")
+	project := initFakeProject(t, env, "echo $(git branch --show-current) > LINEAGE.md")
 	depID := enqueueFake(t, env, project, "lineage dependency")
 	if out, code := runCLI(t, env, "run-once", project); code != 0 {
 		t.Fatalf("dependency run-once code=%d out=%s", code, out)
@@ -554,6 +858,17 @@ func TestDependencyWaitsThroughReworkLineage(t *testing.T) {
 	}
 	if reworkID == "" {
 		t.Fatal("rework task not found")
+	}
+	// The manager view must expose which task is actually holding up the
+	// dependency instead of only naming the rejected original.
+	depView := pmTaskView(t, project, depID)
+	if getString(depView, "rework_in_progress", "") != reworkID {
+		t.Fatalf("rejected dependency should expose active rework %s: %v", reworkID, depView)
+	}
+	dependentView := pmTaskView(t, project, dependentID)
+	if getString(dependentView, "dependency_state", "") != "waiting:"+depID ||
+		getString(dependentView, "waiting_rework_task", "") != reworkID {
+		t.Fatalf("dependent should expose active rework %s: %v", reworkID, dependentView)
 	}
 	// The dependent must stay queued (not become permanently blocked) while
 	// the rejected dependency has an active rework task.
@@ -578,12 +893,31 @@ func TestDependencyWaitsThroughReworkLineage(t *testing.T) {
 	if out, code := runCLI(t, env, "merge", project, reworkID); code != 0 {
 		t.Fatalf("merge rework code=%d out=%s", code, out)
 	}
+	depView = pmTaskView(t, project, depID)
+	if getString(depView, "superseded_by", "") != reworkID {
+		t.Fatalf("merged rework should mark original as superseded: %v", depView)
+	}
+	dependentView = pmTaskView(t, project, dependentID)
+	if getString(dependentView, "dependency_state", "") != "ready" ||
+		getString(dependentView, "waiting_rework_task", "") != "" {
+		t.Fatalf("dependent should be ready after rework merge: %v", dependentView)
+	}
 	out, code = runCLI(t, env, "run-once", project)
 	if code != 0 {
 		t.Fatalf("dependent after rework merge code=%d out=%s", code, out)
 	}
 	if result := resultFromCLI(t, out); result.ID != dependentID {
 		t.Fatalf("dependent result id=%s want %s", result.ID, dependentID)
+	}
+	if out, code := runCLI(t, env, "review", project, dependentID, "--approve", "--note", "ok"); code != 0 {
+		t.Fatalf("review dependent code=%d out=%s", code, out)
+	}
+	if out, code := runCLI(t, env, "merge", project, dependentID); code != 0 {
+		t.Fatalf("merge dependent code=%d out=%s", code, out)
+	}
+	dependentView = pmTaskView(t, project, dependentID)
+	if _, exists := dependentView["dependency_state"]; exists {
+		t.Fatalf("merged task must not retain stale dependency state: %v", dependentView)
 	}
 }
 

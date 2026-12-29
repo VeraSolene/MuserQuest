@@ -389,6 +389,54 @@ func reworkOutcome(project, id string) string {
 	return inspect(id)
 }
 
+// findReworkDescendant walks a task's rework chain and returns the first
+// task whose current status matches the supplied predicate.
+func findReworkDescendant(project, parent string, match func(string) bool) string {
+	children := map[string][]string{}
+	for _, link := range allReworkLinks(project) {
+		if link.ReworkOf != "" {
+			children[link.ReworkOf] = append(children[link.ReworkOf], link.ID)
+		}
+	}
+	visited := map[string]bool{}
+	var inspect func(string) string
+	inspect = func(id string) string {
+		for _, child := range children[id] {
+			if visited[child] {
+				continue
+			}
+			visited[child] = true
+			status := taskStatusOf(project, child)
+			if match(status) {
+				return child
+			}
+			if status == "rejected" {
+				if nested := inspect(child); nested != "" {
+					return nested
+				}
+			}
+		}
+		return ""
+	}
+	return inspect(parent)
+}
+
+func activeReworkTask(project, parent string) string {
+	return findReworkDescendant(project, parent, func(status string) bool {
+		switch status {
+		case "queued", "running", "needs_review", "approved":
+			return true
+		}
+		return false
+	})
+}
+
+func mergedReworkTask(project, parent string) string {
+	return findReworkDescendant(project, parent, func(status string) bool {
+		return status == "merged"
+	})
+}
+
 func dependencyOutcome(project, id string) string {
 	status := taskStatusOf(project, id)
 	switch {
@@ -431,6 +479,7 @@ func markBlocked(project, queuePath string, task jsonMap, dep string) {
 	id := getString(task, "id", "")
 	recordEvent(project, id, "queued", "blocked", "dependency "+dep+" not merged")
 	writePMStatus(project)
+	notifyPMBlocked(project, task, dep)
 }
 
 func dependencyGraph(project string, extra map[string][]string) map[string][]string {

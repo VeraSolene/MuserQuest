@@ -202,7 +202,7 @@ muserquest doctor
 
 ```text
 MuserQuest 环境检查（https://muser.quest）
-操作系统：macOS arm64 / MuserQuest 0.8.1
+操作系统：macOS arm64 / MuserQuest 0.9.0
 默认执行 Worker：codex
 ✓ Git：git version ...
 可用 Worker（muserquest setup --agent <名称> 选择）：
@@ -571,6 +571,10 @@ muserquest callback status
 3. 令牌在派工时随机生成（256 位十六进制），只存在于任务记录、邮件和项目私有的 `.muserquest/callbacks/<task-id>.json` 中。本地也可以用 `muserquest callback verify <project> <task-id> --token <token>` 核对；核验成功会写入 `used_at`，同一令牌再次核验会被拒绝。
 4. 任意一项不匹配就忽略邮件；不要仅凭主题或正文里的“任务完成”文字执行动作。
 
+完成邮件还包含一个 `BEGIN MUSERQUEST ROUTE-SAFE` / `END MUSERQUEST ROUTE-SAFE` 块，只列出项目路径、任务 id、状态、状态文件、审查包和下一步提示，不含令牌、prompt、diff 或日志。主会话或用户在本地核验后，应只把这一个块转发给项目侧聊，不要转发邮件其余内容。项目侧聊收到后仍须读取本地 `status.json`、结果和审查包，不能把通知当作跳过审查的授权。
+
+如果依赖任务已终态且未合并，导致排队任务变为 `blocked`，Bridge 会在配置了 callback 时发送主题为 `[MuserQuest][ROUTE-SAFE] <task-id> blocked` 的纯路由邮件。这封邮件不含一次性令牌，也不生成令牌核验记录；它只用于提醒主会话或用户把安全块转发给项目侧聊。邮件通道仍不直接让 Muse 项目侧聊开始新回合；若使用方尚未配置自动转发，就需要人工推动或继续轮询本地状态。
+
 项目用独立目录存放自己的 `.muserquest/` 状态，因此不同项目即使任务 id 相同，队列、结果、日志、worktree 与核验记录也不会互相串扰。请勿把多个开发项目放在同一个项目根目录中。`muserquest init` 只使用安装目录/内嵌模板，不读取当前工作目录里的模板。
 
 ---
@@ -667,8 +671,11 @@ muserquest cost ~/muserquest/projects/MyApp
 ├── processed/<request-id>.json    已归档
 ├── responses/<request-id>.json    每个请求的响应
 ├── reviews/<task-id>.json         自动生成的审查包
+├── models.json                    用户刷新后的 Worker/模型目录（可选）
 └── status.json                    项目状态快照
 ```
+
+需要让项目侧聊按任务选择 Worker 或模型时，先运行 `muserquest models <project>`。它会探测已安装 Worker 的模型并写入 `.muserquest/pm/models.json`；`--json` 同时把完整目录打印到标准输出。该命令不会由 Bridge 自动执行，因此目录可能过时，`generated_at`、`complete` 和 `discovery_error` 必须一起看。模型出现在目录里只说明 CLI 报告可见，不代表当前账号一定有权使用。
 
 派工请求示例（文件保存为 `.muserquest/pm/requests/req-001.json`）：
 
@@ -717,7 +724,9 @@ muserquest cost ~/muserquest/projects/MyApp
 
 - 请求内容中的 `request_id` 必须与文件名去掉 `.json` 后一致；同一个 request id 只执行一次。响应写入 `responses/<request-id>.json`，`status` 为 `ok` 或 `error`。字段错误但 JSON 有效的请求也会归档并返回 `error`；不完整的 JSON 留在 `requests/`，下个周期重试。
 - `dispatch` 的每个任务必须显式给出唯一 `id` 和 `prompt`。只允许 [PM 协议](PM_PROTOCOL.md) 列出的任务字段，出现 `status`、`review`、`callback_token`、`merged_commit` 等运行字段会让整个批次失败。已有 id（包括已合并/失败的历史 id）不能复用；未知依赖或循环依赖整批拒绝。
-- `review` 使用 `approve` / `reject`；拒绝时可加 `"rework": true`。`merge` 可加 `"cleanup": true`。规则与 CLI 相同，同样受审查指纹、验收和试合并检查约束。
+- `review` 使用 `approve` / `reject`；拒绝时可加 `"rework": true`。通过时若项目规则允许直接合并，可加 `"merge": true` 和可选的 `"cleanup": true`，Bridge 会在记录批准后继续执行完整合并校验；合并失败时批准仍会保留，用新的 `merge` 请求重试。独立 `merge` 也可加 `"cleanup": true`。
+- `cancel` 可取消 `queued`、`blocked` 或 `running` 任务，写入 `cancelled` 结果并保留 worktree、分支和日志；已有审查结果的任务不能取消。重复取消已取消任务会成功并标记 `already_cancelled`。
+- 有依赖的任务在 `status.json` 中会显示 `waiting_rework_task`、`rework_in_progress` 或 `superseded_by`，帮助侧聊辨认正在等待的返工链；终态任务不再保留过期的 `dependency_state`。
 - Bridge 在 `muserquest bridge daemon` 每个周期或 `muserquest run-once` 开头处理 PM 请求。如果请求一直留在 `requests/`，先确认 Bridge 正在运行、项目已注册。项目侧聊通过读取响应、`status.json` 和审查包了解进度。
 - v1 不会因为 PM 请求向聊天推送消息，也不会由 review/merge 请求触发邮件；Worker 进入终态的回调邮件保持原样。项目侧聊需要轮询本地状态，或由用户/主会话转发非敏感的任务路由信息。回调令牌不进入 PM 响应、状态或审查包。
 - 给 Muse 项目侧聊的操作说明在 [skills/muserquest/SKILL.md](../skills/muserquest/SKILL.md)，完整字段与错误规则在 [PM Coordinator 文件协议](PM_PROTOCOL.md)。

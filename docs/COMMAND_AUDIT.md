@@ -1,4 +1,4 @@
-# 命令审查（v0.8.1）
+# 命令审查（v0.9.0）
 
 审查原则来自已确认的实施顺序：**替代功能先就绪并验证，再移除旧入口**。
 本阶段只移除已被 `monitor` 完全替代的 `status`；其余命令按职责和现有调用方审计，
@@ -14,12 +14,13 @@
 | `bridge daemon` | 持续监听已注册项目、并行执行任务 | 保留（必需） | macOS launchd、Linux systemd、Windows Task Scheduler 的服务定义直接引用 |
 | `service install/uninstall/status` | 管理三平台后台服务 | 保留（必需） | 自动后台运行与自启动的唯一入口；`service status` 是子命令，不是已移除的顶层 `status` |
 | `monitor` | 队列/运行/结果统一实时面板 | 保留 | 替代 `status`；显示 PM 待处理请求数与依赖等待/blocked 状态 |
+| `models` | 探测已安装 Worker 的模型并写 `.muserquest/pm/models.json` | 新增 | 任务级模型路由的可信目录；手动刷新，避免 Bridge 在轮询周期中调用外部 CLI |
 | `status`（含 `--watch`） | 旧状态查看 | **已移除** | 功能已由 `monitor` / `monitor --once` 完整替代，相关解析和旧 `statusOptions` 已删除 |
 | `cancel` | 叫停排队中或运行中的任务，终止进程组 | 保留 | 唯一的确定性急救控制；monitor 目前只读，尚无交互式取消替代 |
 | `review` | `--approve` / `--reject`，拒绝可 `--rework` 自动返工 | **新增（v0.8.0）** | CLI 审查状态机的唯一写入口；通过时绑定代码指纹，merge 只接受通过审批的任务 |
 | `merge` | 审查通过后合并到默认分支，试合并查冲突 | 保留 | 仅接受 `approved` 且指纹一致的任务；PM 的 `merge` action 与 CLI 共用同一实现 |
 | `cost` | 按任务/模型汇总耗时与 token | 保留 | 成本可见性；实时监控面板已显示任务活动，但独立账本尚未被替代 |
-| `callback setup/test/status/verify` | 配置/测试邮件唤醒，核对一次性令牌 | 新增 | 用户要求的 Worker 完成即时唤醒通道；`verify` 用于核对发件后的任务 id 与令牌 |
+| `callback setup/test/status/verify` | 配置/测试邮件唤醒，核对一次性令牌 | 新增 | 用户要求的 Worker 完成即时唤醒通道；邮件内含不含令牌的路由安全块，依赖阻塞会发送纯路由提醒 |
 
 ## Worker 与模型选择（v0.8.1 新增）
 
@@ -31,10 +32,11 @@
 
 项目侧聊不经过 CLI，通过项目内文件协议调用同一套状态机：
 
-- 请求：`.muserquest/pm/requests/<request-id>.json`，支持 `dispatch` / `review` / `merge`。
+- 请求：`.muserquest/pm/requests/<request-id>.json`，支持 `dispatch` / `review` / `merge` / `cancel`；`review` 通过时可加 `merge: true`，继续执行完整合并校验。
 - 响应：`pm/responses/<request-id>.json`；状态快照：`pm/status.json`；审查包：`pm/reviews/<task-id>.json`。
 - 幂等键是 request id；有效但错误的请求得到 `error`，不完整 JSON 留在收件箱等待重试。
 - 任务字段白名单限制项目侧聊只能设置任务内容，不能伪造状态/审查/令牌。
+- 模型目录：`.muserquest/pm/models.json`，由 `muserquest models` 手动刷新；`status.json` 给出默认 Worker/模型和目录生成时间。
 - `bridge daemon` 与 `run-once` 都会处理 PM 请求；CLI 与 PM 写入同一事件日志与状态机。详见 `docs/PM_PROTOCOL.md`。
 
 ## 仍在后续阶段评估的候选

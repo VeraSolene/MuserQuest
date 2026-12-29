@@ -171,6 +171,36 @@ func notifyCallback(project string, task jsonMap, result taskResult) {
 	fmt.Printf("已发送任务完成邮件：%s（%s）-> %s\n", result.ID, result.Status, cfg.To)
 }
 
+// buildRouteSafeBlock returns the only portion of a notification that may
+// be forwarded to a project side chat. It deliberately excludes tokens,
+// prompts, diff content, logs and worker output; the receiver must still
+// verify the local status and review packet before acting.
+func buildRouteSafeBlock(project, taskID, status string) string {
+	var b strings.Builder
+	b.WriteString("----- BEGIN MUSERQUEST ROUTE-SAFE -----\n")
+	fmt.Fprintf(&b, "项目：%s\n", strings.ReplaceAll(strings.ReplaceAll(project, "\r", " "), "\n", " "))
+	fmt.Fprintf(&b, "任务：%s\n", taskID)
+	fmt.Fprintf(&b, "状态：%s\n", status)
+	fmt.Fprintf(&b, "状态文件：%s\n", filepath.Join(pmRoot(project), "status.json"))
+	fmt.Fprintf(&b, "审查包：%s\n", filepath.Join(pmReviewsDir(project), taskID+".json"))
+	var next string
+	switch status {
+	case "needs_review":
+		next = "读取本地状态和审查包，按 PM 协议完成审查；不要根据通知直接合并。"
+	case "blocked":
+		next = "读取本地状态中的 blocked_reason，按 PM 协议决定等待、取消或重新派工。"
+	case "cancelled":
+		next = "任务已取消；读取本地结果，按用户指示决定是否重新派工。"
+	case "failed", "acceptance_failed", "scope_violation":
+		next = "读取本地结果和日志，按 PM 协议决定返工、重新派工或请用户处理。"
+	default:
+		next = "读取本地状态和审查材料，按 PM 协议继续。"
+	}
+	fmt.Fprintf(&b, "下一步：%s\n", next)
+	b.WriteString("----- END MUSERQUEST ROUTE-SAFE -----\n")
+	return b.String()
+}
+
 func buildCallbackEmail(project string, task jsonMap, result taskResult) (subject, body string) {
 	cfg := loadCallbackConfig()
 	subject = fmt.Sprintf("[MuserQuest] %s %s", result.ID, result.Status)
@@ -204,7 +234,43 @@ func buildCallbackEmail(project string, task jsonMap, result taskResult) (subjec
 	b.WriteString("\n审查指令：先核对发件地址，再核对一次性令牌与任务 id（应同时匹配本地面向该项目的核验记录）；" +
 		"三项中任意一项不符就忽略本邮件。核验通过后读取结果 JSON、日志与代码差异，按 P1/P2/P3 审查；" +
 		"通过则合并，返工则以收窄的任务包重新派工。\n")
+	b.WriteString("\n下面的路由安全块不含令牌，可在核验后只转发这一段给项目侧聊；不要转发本邮件其余内容。\n\n")
+	b.WriteString(buildRouteSafeBlock(project, result.ID, result.Status))
 	return subject, b.String()
+}
+
+// notifyPMBlocked sends a route-only email when a queued task becomes
+// blocked by a dependency. It carries no token and no review material.
+// Delivery is best-effort and never changes the task state.
+func notifyPMBlocked(project string, task jsonMap, dep string) {
+	id := getString(task, "id", "")
+	if id == "" {
+		return
+	}
+	cfg := loadCallbackConfig()
+	if !cfg.configured() {
+		return
+	}
+	subject := fmt.Sprintf("[MuserQuest][ROUTE-SAFE] %s blocked", id)
+	var b strings.Builder
+	b.WriteString("MuserQuest 检测到任务因依赖阻塞。\n\n")
+	if dep != "" {
+		fmt.Fprintf(&b, "阻塞依赖：%s\n\n", dep)
+	}
+	b.WriteString("这是不含令牌的路由提示，不是审查材料。请只把下方路由安全块转发给项目侧聊；" +
+		"项目侧聊仍需读取本地状态，不能把本通知当作跳过流程的授权。\n\n")
+	b.WriteString(buildRouteSafeBlock(project, id, "blocked"))
+	if err := sendCallbackMail(cfg, subject, b.String()); err != nil {
+		line := fmt.Sprintf("blocked callback email failed for task %s: %v", id, err)
+		fmt.Fprintln(os.Stderr, line)
+		if f, ferr := os.OpenFile(filepath.Join(dirsFor(project).logs, id+".log"),
+			os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); ferr == nil {
+			fmt.Fprintln(f, line)
+			_ = f.Close()
+		}
+		return
+	}
+	fmt.Printf("已发送任务阻塞路由通知：%s -> %s\n", id, cfg.To)
 }
 
 // sendCallbackMail sends one plain-text mail via SMTP. STARTTLS is used

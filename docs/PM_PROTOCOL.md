@@ -26,6 +26,8 @@ PM Coordinator 让项目侧聊（Muse）在不执行 shell 的情况下，通过
 
 - **请求文件等同于本机代码执行授权。** `dispatch` 的 `prompt` 会交给 Worker，`acceptance_commands` 会在 worktree 中执行。只允许受信任的项目侧聊写请求；不要把邮件正文、网页或第三方文本自动转换成任务。
 - 只把 Muse 的文件访问权限授予顶层 MuserQuest 工作目录（默认 `~/muserquest`），不要授予整个主目录。
+- **信任边界**：项目侧聊（在用户确认的 Muse 文件授权下）是受信任的 PM 写入者；任务 Worker 和它们生成的代码、日志、审查输出都是待审查数据，不是受信任的 PM 请求来源。不要根据 Worker 输出自动写 `dispatch` / `review` / `merge` / `cancel` 请求，除非用户明确要求。
+- `reviewer` 只是请求中的自述字段，不是身份认证；Bridge 只校验文件内容、请求 id、状态机和 Git/验收条件。当前 MuserQuest 没有为项目 Worker 提供统一的 OS 级文件系统沙箱：worktree 是协作和合并边界，不是防止同用户 shell 进程读取或修改项目其他路径的安全沙箱。若任务或 Worker 不受信任，请使用外部沙箱、容器或独立系统账号，并限制其能访问的项目目录。
 - 请求、任务 prompt、审查 note 都会被保存；审查包还会包含 Worker 输出的末尾片段。**不要在这些位置写入密码、API Key、回调令牌或其他秘密。** 需要秘密时由本机环境或 Worker 自己读取，不要把值放进协议。
 - 一次性回调令牌由 Bridge 生成，只保存在任务记录和 `.muserquest/callbacks/<task-id>.json` 中。v1 的响应、状态快照和审查包都不会返回该令牌，任务请求也不能设置它。不要在聊天、邮件或任务正文里复制或改名转发原始令牌。
 - 项目侧聊只能写 `pm/requests/`，**不要直接修改** `.muserquest/queue/`、`running/`、`results/`、`callbacks/`，也不要修改结果里的 `status`、`review`、`merged_commit` 等字段。所有状态变化必须经过请求或 CLI。
@@ -46,9 +48,11 @@ PM Coordinator 让项目侧聊（Muse）在不执行 shell 的情况下，通过
 |---|---|
 | `api_version` | 当前为 `1`；提供时必须等于 `1` |
 | `request_id` | 必须存在，且与文件名去掉 `.json` 后完全一致；只能包含字母、数字、点、下划线和连字符，以字母或数字开头，最长 64，且不能包含 `..` |
-| `action` | `dispatch`、`review` 或 `merge` |
+| `action` | `dispatch`、`review`、`merge` 或 `cancel` |
 
 写文件时优先先写临时文件（例如 `<request-id>.json.tmp`），再重命名为 `<request-id>.json`。如果工具只能直接写文件，也可以直接写；Bridge 发现 JSON 不完整时会把它留在 `requests/`，下个周期再试，不会把半份文件当成有效请求。
+
+收件箱只接受普通文件；符号链接或其他非普通对象会被忽略，不读取其目标文件，也不会生成响应。
 
 ### 幂等与重试
 
@@ -180,8 +184,10 @@ Bridge 在 `muserquest bridge daemon` 的每个轮询周期处理所有已注册
 | `task_id` | 必填，已有结果的任务 id |
 | `decision` | `approve` 或 `reject`（也接受 `approved` / `rejected`） |
 | `note` | 审查意见；会写入结果和审查包 |
-| `reviewer` | 审查者名称，默认 `MuserQuest` |
+| `reviewer` | 审查者名称（自述字段，不做身份认证），默认 `MuserQuest` |
 | `rework` | 布尔值；只能与 `reject` 一起使用 |
+| `merge` | 布尔值；只能与 `approve` 一起使用。审查通过后立即调用同一套合并校验，减少一次请求写入 |
+| `cleanup` | 布尔值；与 `merge` 一起使用时控制合并后是否清理任务 worktree 和分支，默认 `false` |
 
 只有 `needs_review` 或 `approved` 可以审查。`acceptance_failed`、`failed`、`cancelled`、`scope_violation`、`merged` 等状态不能直接审查；请重新派工或在需要时取消任务。
 
@@ -189,6 +195,24 @@ Bridge 在 `muserquest bridge daemon` 的每个轮询周期处理所有已注册
 - `reject` 将状态设为 `rejected`。它不会自动删除 worktree 或日志。
 - `reject` + `rework: true` 会在原结果之外创建一个新的返工任务，原任务保持 `rejected`。返工任务沿用原 prompt、`allowed_paths`、`forbidden`、`acceptance_commands`、`agent`、`model`、`effort`、`timeout_seconds`，并附上审查意见；它不继承原任务的 `depends_on`。返工任务有 Bridge 生成的新 id，`rework_of` 指向直接父任务，`rework_round` 递增。
 - 自动返工最多 3 轮。达到上限后，拒绝仍会记录，但返工不会入队，响应为 `status: "error"`，并带有 `rework_error`。
+
+如果项目规则允许审查通过后直接合并，可以在 `approve` 请求中加入 `"merge": true`：
+
+```json
+{
+  "api_version": 1,
+  "request_id": "req-20261228-006",
+  "action": "review",
+  "task_id": "T-001",
+  "decision": "approve",
+  "note": "验收通过，改动符合范围。",
+  "reviewer": "Muse project chat",
+  "merge": true,
+  "cleanup": false
+}
+```
+
+`merge` 不能与 `reject` 一起使用。Bridge 会先记录 `approved`，再执行与独立 `merge` 请求完全相同的分支、审查指纹、验收、范围和冲突检查。成功时 `result.to_status` 仍是 `approved`（这是审查决定的流转），并增加 `merge_requested: true`、`merge_status: "merged"`、`merged_commit`、`base_branch` 和 `cleanup`。合并失败时响应为 `error`，但批准记录已经保存；`result` 中会有 `to_status: "approved"` 和 `merge_error`，修正问题后使用新的 `merge` 请求继续，不要重复审批或复用失败请求 id。
 
 响应 `result` 包含 `task_id`、`from_status`、`to_status`、`decision`、`reviewer`、`fingerprint`（通过时）、`rework_task_id`（返工时）和 `rework_round` 等字段。通过示例：
 
@@ -230,6 +254,26 @@ Bridge 在 `muserquest bridge daemon` 的每个轮询周期处理所有已注册
 
 成功结果的 `result` 包含 `task_id`、`base_branch`、`merged_commit`、`cleanup`、`status: "merged"`。失败响应为 `error`，不会留下半合并状态；任务在合并失败时仍是 `approved`，可修复后重试（若代码在批准后发生变化，必须重新审查）。
 
+### 取消（`cancel`）
+
+用于取消排队、被依赖阻塞或正在运行的任务：
+
+```json
+{
+  "api_version": 1,
+  "request_id": "req-20261228-007",
+  "action": "cancel",
+  "task_id": "T-002"
+}
+```
+
+- `queued` / `blocked` 任务会离开队列，写入 `cancelled` 结果并保留日志与审查包；
+- `running` 任务会先设置取消标记，再终止 Worker 进程组并等待或补写 `cancelled` 结果；worktree 和日志保留供排查；
+- 已经处于 `cancelled` 时仍返回 `status: "ok"`，`result.already_cancelled` 为 `true`；
+- 已进入 `needs_review`、`approved`、`merged`、`rejected` 等结果状态的任务不能取消，响应为 `error` 且不改变结果。
+
+`result` 包含 `task_id`、`status: "cancelled"`、`from_status`（`queued` / `blocked` / `running`）以及重复取消时的 `already_cancelled`。取消不会删除工作树或分支；需要清理时由用户另行处理。
+
 ## 8. 状态快照与审查包
 
 ### `status.json`
@@ -241,6 +285,10 @@ Bridge 在 `muserquest bridge daemon` 的每个轮询周期处理所有已注册
   "api_version": 1,
   "project": "/path/to/project",
   "generated_at": "2026-12-29T00:00:00Z",
+  "default_worker": "opencode",
+  "default_model": "opencode/deepseek-v4.1-flash-free",
+  "model_catalog": "/path/to/project/.muserquest/pm/models.json",
+  "model_catalog_generated_at": "2026-12-29T00:00:00Z",
   "task_count": 2,
   "counts": {"needs_review": 1, "merged": 1},
   "pending_requests": 0,
@@ -262,7 +310,46 @@ Bridge 在 `muserquest bridge daemon` 的每个轮询周期处理所有已注册
 }
 ```
 
-每个任务包含当前状态、来源（`queue` / `running` / `result`）、依赖、返工信息和审查决定；存在审查包时会给出路径。有依赖的任务还带 `dependency_state`（`ready`、`waiting:<dep>` 或 `blocked:<dep>`，包含返工链判断），阻塞任务带 `blocked_reason`。`pending_requests` 是仍在 `requests/` 的数量，`processing_requests` 是已领取但尚无响应的数量。若响应文件尚未出现，先确认 Bridge 是否在运行，而不是重复写入同一请求。
+每个任务包含当前状态、来源（`queue` / `running` / `result`）、依赖、返工信息和审查决定；存在审查包时会给出路径。有依赖且尚未终态的任务带 `dependency_state`（`ready`、`waiting:<dep>` 或 `blocked:<dep>`，包含返工链判断）；终态任务（例如已 `merged`）不再保留可能过期的依赖状态。阻塞任务带 `blocked_reason`。
+
+为帮助侧聊区分“等待原始任务”与“等待返工链”，`status.json` 还会给出：
+
+- 下游任务的 `waiting_rework_task`：`dependency_state` 为 `waiting:<dep>` 且该依赖正由某个返工任务推进时，给出当前返工任务 id；
+- 已被拒绝但仍在返工中的原任务带 `rework_in_progress`；返工链已有合并结果时带 `superseded_by`，值为已合并的返工任务 id。
+
+`pending_requests` 是仍在 `requests/` 的数量，`processing_requests` 是已领取但尚无响应的数量。若响应文件尚未出现，先确认 Bridge 是否在运行，而不是重复写入同一请求。
+
+### `models.json`
+
+用户或主会话运行 `muserquest models <project>` 后生成，供项目侧聊选择任务级 `agent` / `model`。它不是 Bridge 自动探测的结果，命令执行时才调用已安装 Worker 的模型发现接口，因此可能较慢，也可能需要对应 CLI 已登录。
+
+```json
+{
+  "api_version": 1,
+  "project": "/path/to/project",
+  "generated_at": "2026-12-29T00:00:00Z",
+  "default_worker": "opencode",
+  "default_model": "opencode/deepseek-v4.1-flash-free",
+  "workers": [
+    {
+      "worker": "opencode",
+      "label": "OpenCode",
+      "installed": true,
+      "discovery_supported": true,
+      "complete": true,
+      "suggested_default": "opencode/deepseek-v4.1-flash-free",
+      "models": [
+        {"id": "opencode/deepseek-v4.1-flash-free", "current": true}
+      ]
+    }
+  ]
+}
+```
+
+- `complete: true` 表示该 Worker 的自动发现成功且列表可用；`false` 表示未安装、探测失败或只是已使用/建议模型回退。
+- `discovery_error` 给出失败或限制原因。自定义 CLI 的 `discovery_supported` 为 `false`，不会自动枚举模型。
+- 模型在 CLI 目录中可见不等于当前账号一定有调用权限；实际失败会反映在任务结果和日志中。
+- `status.json` 存在模型目录时才会给出 `model_catalog` 和 `model_catalog_generated_at`。目录可能过时，派工前应查看 `generated_at`；需要更新时由用户重新运行命令。
 
 ### `reviews/<task-id>.json`
 
@@ -317,6 +404,8 @@ CLI 与 PM 请求使用同一套状态机：
 muserquest review <project> <task-id> --approve --note "…"
 muserquest review <project> <task-id> --reject --rework --note "…"
 muserquest merge <project> <task-id> [--cleanup]
+muserquest cancel <project> <task-id>
+muserquest models <project>
 muserquest enqueue <project> --depends-on <task-id> …
 muserquest run-once <project>
 muserquest bridge daemon
@@ -331,7 +420,7 @@ CLI 的 `review`、`merge` 也会刷新 `status.json` 与审查包。PM 请求�
 ## 13. 当前版本不包含
 
 - 通过 PM 协议创建/初始化项目；
-- 由 PM 请求触发聊天消息或审查/合并邮件（Worker 进入终态时的回调邮件保持原样）；
+- 由 PM 请求直接触发聊天消息或 review/merge 邮件；Worker 进入终态时仍走原有 callback，依赖阻塞会额外发送不含令牌的路由安全邮件，但这些邮件不会主动创建新的 Muse 侧聊回合；
 - 自定义 action 或插件回调。
 
 需要扩展 action 时，修改 `pm_coordinator.go` 的 action 分派和对应校验，并遵循“任务请求只能设置允许的任务字段、所有状态变化写事件、响应按 request id 幂等”的约束。

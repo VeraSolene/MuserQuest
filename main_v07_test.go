@@ -129,6 +129,21 @@ func decodedMailBody(t *testing.T, raw string) string {
 	return string(decoded)
 }
 
+func routeSafeMailBlock(t *testing.T, body string) string {
+	t.Helper()
+	const begin = "----- BEGIN MUSERQUEST ROUTE-SAFE -----"
+	start := strings.Index(body, begin)
+	if start < 0 {
+		t.Fatalf("route-safe block missing:\n%s", body)
+	}
+	const end = "----- END MUSERQUEST ROUTE-SAFE -----"
+	stop := strings.Index(body[start:], end)
+	if stop < 0 {
+		t.Fatalf("route-safe block end marker missing:\n%s", body)
+	}
+	return body[start : start+stop+len(end)]
+}
+
 func TestCallbackEmailContainsTokenAndRecordNotPassword(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake worker uses sh")
@@ -168,6 +183,20 @@ func TestCallbackEmailContainsTokenAndRecordNotPassword(t *testing.T) {
 			t.Fatalf("SMTP secret leaked into email: %q", forbidden)
 		}
 	}
+	block := routeSafeMailBlock(t, body)
+	if strings.Contains(block, token) || strings.Contains(block, "一次性令牌") {
+		t.Fatalf("token leaked into route-safe block:\n%s", block)
+	}
+	for _, forbidden := range []string{"HELLO.md", "tokens used", "审查指令"} {
+		if strings.Contains(block, forbidden) {
+			t.Fatalf("review or diff material %q leaked into route-safe block:\n%s", forbidden, block)
+		}
+	}
+	for _, want := range []string{id, project, "状态：needs_review", "状态文件：", "审查包："} {
+		if !strings.Contains(block, want) {
+			t.Fatalf("route-safe block missing %q:\n%s", want, block)
+		}
+	}
 	recordPath := callbackRecordPath(project, id)
 	record, ok := readJSON(recordPath, nil).(jsonMap)
 	if !ok || getString(record, "token", "") != token || getString(record, "task_id", "") != id {
@@ -189,6 +218,47 @@ func TestCallbackEmailContainsTokenAndRecordNotPassword(t *testing.T) {
 	}
 	if out, code := runCLI(t, env, "callback", "verify", project, id, "--token", strings.Repeat("0", 64)); code == 0 {
 		t.Fatalf("wrong token must fail: %s", out)
+	}
+}
+
+func TestCallbackBlockedSendsRouteSafeEmailWithoutToken(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake worker uses sh")
+	}
+	host, port, captured := fakeSMTPServer(t)
+	env := append(testEnv(t), "MUSERQUEST_SMTP_PASSWORD=app-secret-123")
+	if out, code := runCLI(t, env, "callback", "setup",
+		"--to", "muserquest@muse.example",
+		"--smtp-user", "user@gmail.example",
+		"--smtp-host", host,
+		"--smtp-port", strconv.Itoa(port)); code != 0 {
+		t.Fatalf("callback setup code=%d out=%s", code, out)
+	}
+	project := initFakeProject(t, env, "echo blocked > BLOCKED.md")
+	id := enqueueFake(t, env, project, "blocked task", "--depends-on", "DEP-NOT-MERGED")
+	queuePath := filepath.Join(project, ".muserquest", "queue", id+".json")
+	task, ok := readJSON(queuePath, nil).(jsonMap)
+	if !ok {
+		t.Fatal("queued task missing")
+	}
+	token := getString(task, "callback_token", "")
+	if token == "" {
+		t.Fatal("queued task missing callback token")
+	}
+	markBlocked(project, queuePath, task, "DEP-NOT-MERGED")
+	body := decodedMailBody(t, captured())
+	if strings.Contains(body, token) || strings.Contains(body, "一次性令牌") ||
+		strings.Contains(body, "审查指令") {
+		t.Fatalf("blocked notification leaked token or review material:\n%s", body)
+	}
+	block := routeSafeMailBlock(t, body)
+	for _, want := range []string{id, project, "状态：blocked", "blocked_reason", "状态文件："} {
+		if !strings.Contains(block, want) {
+			t.Fatalf("blocked route-safe block missing %q:\n%s", want, block)
+		}
+	}
+	if fileExists(callbackRecordPath(project, id)) {
+		t.Fatal("route-only blocked notification must not create a token verification record")
 	}
 }
 

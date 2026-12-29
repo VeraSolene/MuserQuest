@@ -114,6 +114,7 @@ muserquest run-once ~/muserquest/projects/MyApp
 muserquest bridge daemon
 muserquest monitor ~/muserquest/projects/MyApp
 muserquest monitor ~/muserquest/projects/MyApp --once
+muserquest models ~/muserquest/projects/MyApp
 muserquest cancel ~/muserquest/projects/MyApp <task-id>
 muserquest review ~/muserquest/projects/MyApp <task-id> --approve --note "审查通过"
 muserquest review ~/muserquest/projects/MyApp <task-id> --reject --rework --note "请修复……"
@@ -129,7 +130,7 @@ muserquest cost ~/muserquest/projects/MyApp
 
 ### PM Coordinator：项目侧聊文件协议
 
-项目初始化会创建 `.muserquest/pm/`。授权了工作目录的项目侧聊（如 Muse 项目侧聊）不需要执行命令，只需向 `.muserquest/pm/requests/<request-id>.json` 写 JSON，支持 `dispatch`（派工）、`review`（审查）和 `merge`（合并）。`muserquest bridge daemon` 或 `run-once` 领取并校验请求，将结果写到 `responses/<request-id>.json`、项目快照写到 `status.json`、审查材料写到 `reviews/<task-id>.json`；每个请求按 request id 幂等归档。请求只能设置允许的任务字段，不能伪造状态、审查记录或回调令牌。完整格式、幂等和错误规则见 [PM Coordinator 文件协议](docs/PM_PROTOCOL.md)，给项目侧聊的操作说明见 [Muse 项目侧聊技能](skills/muserquest/SKILL.md)。
+项目初始化会创建 `.muserquest/pm/`。授权了工作目录的项目侧聊（如 Muse 项目侧聊）不需要执行命令，只需向 `.muserquest/pm/requests/<request-id>.json` 写 JSON，支持 `dispatch`（派工）、`review`（审查）、`merge`（合并）和 `cancel`（取消）。`review` 通过时可选 `"merge": true`，由 Bridge 在同一请求里继续执行完整合并校验。`muserquest bridge daemon` 或 `run-once` 领取并校验请求，将结果写到 `responses/<request-id>.json`、项目快照写到 `status.json`、审查材料写到 `reviews/<task-id>.json`；每个请求按 request id 幂等归档。请求只能设置允许的任务字段，不能伪造状态、审查记录或回调令牌。完整格式、幂等和错误规则见 [PM Coordinator 文件协议](docs/PM_PROTOCOL.md)，给项目侧聊的操作说明见 [Muse 项目侧聊技能](skills/muserquest/SKILL.md)。
 
 每个项目是独立的文件单元：源码、`.muserquest/` 队列、运行状态、结果、日志、worktree 与邮件核验记录都只保存在该项目自己的根目录下。不同项目即使使用相同的任务 id 也不会共享状态或上下文；初始化时也不会读取当前工作目录里的模板。请为每个项目使用独立目录，不要把多个项目放在同一个 `muserquest init` 目录内。
 
@@ -137,7 +138,7 @@ Codex Worker 默认优先使用 `codex app-server` 增强模式，实时把命�
 
 OpenCode Worker 使用它自己的 ACP 接口 `opencode acp`（stdio JSON-RPC）：实时写入工具请求、进行中的命令、文件操作、退出码、助手文本分片、上下文用量和最终 Token。prompt 发出前握手失败才回退到配置的 `opencode run` 模板；prompt 已发出后不重跑。取消时先发送 `session/cancel`，再终止进程组。项目配置 `opencode_acp: false` 可关闭。不同 Worker 的外部协议保持独立，只统一写入任务日志和 monitor 展示；详见 [Worker 原生监控接口](docs/WORKER_MONITORING.md)。
 
-任务完成邮件唤醒（可选）：先运行 `muserquest callback setup --to <Muse 邮箱> --smtp-user <你的 Gmail>`，再通过本机环境变量 `MUSERQUEST_SMTP_PASSWORD` 提供应用专用密码（或按提示填写 `~/.muserquest/config.json`，权限 0600）。`muserquest callback test` 验证发信通道，`muserquest callback status` 查看配置。配置后，任务进入终态时 Bridge 会用已验证发件地址向 Muse 邮箱发送带任务 id、状态和一次性令牌的邮件；令牌同时保存在项目私有的 `.muserquest/callbacks/<task-id>.json` 中。Muse 需同时核对发件地址、任务 id 与令牌，任何一项不匹配都应忽略邮件。SMTP 失败只记任务日志，不影响任务结果。
+任务完成邮件唤醒（可选）：先运行 `muserquest callback setup --to <Muse 邮箱> --smtp-user <你的 Gmail>`，再通过本机环境变量 `MUSERQUEST_SMTP_PASSWORD` 提供应用专用密码（或按提示填写 `~/.muserquest/config.json`，权限 0600）。`muserquest callback test` 验证发信通道，`muserquest callback status` 查看配置。配置后，任务进入终态时 Bridge 会用已验证发件地址向 Muse 邮箱发送带任务 id、状态和一次性令牌的邮件；令牌同时保存在项目私有的 `.muserquest/callbacks/<task-id>.json` 中。Muse 需同时核对发件地址、任务 id 与令牌，任何一项不匹配都应忽略邮件。邮件还包含一个不含令牌的 `MUSERQUEST ROUTE-SAFE` 块，核验后可以只转发该块给项目侧聊；依赖阻塞任务会收到不含令牌的 `[MUSERQUEST][ROUTE-SAFE]` 路由邮件。SMTP 失败只记任务日志，不影响任务结果。
 
 `cancel` 叫停排队中或运行中的任务（终止 Worker 进程组，结果标记 cancelled，worktree 与日志保留）；审查通过后 `merge` 一键合并到默认分支（先试合并查冲突，冲突中止不留半合并状态，`--cleanup` 同时清理 worktree 与分支）；`cost` 按任务与模型汇总耗时和 token 用量（Worker 未报告 token 时记未知，不估算）。
 
@@ -150,6 +151,7 @@ OpenCode Worker 使用它自己的 ACP 接口 `opencode acp`（stdio JSON-RPC）
 - `~/.muserquest/config.json` 含 SMTP 应用专用密码时权限收紧为 0600；不要把它提交到 Git 或发到聊天
 - 任务有超时、验收命令和禁止事项；allowed_paths 由 Bridge 强制检查，越界即标记 scope_violation
 - 任务队列文件等同本机代码执行权限，只放入你信任的任务；导入已有目录不会自动提交原有文件
+- worktree 隔离是协作和合并边界，不是 OS 级沙箱；拥有 shell 的 Worker 仍可能以当前用户权限访问项目外文件。不要运行不受信任的任务；需要强隔离时使用容器、虚拟机或独立系统账号
 - 自动安装 Worker 只执行固定的官方安装命令；离线或受控环境可设置 `MUSERQUEST_NO_AUTO_INSTALL=1` 禁用；自定义 CLI 不会自动安装
 - PM 请求文件同样等同本机代码执行权限；只让受信任的项目侧聊在已授权目录中写请求，不要把密码、令牌或秘密写进 prompt、审查 note 或请求
 - 审查包和日志可能包含 prompt、Worker 输出与代码内容，只在本地查看；不要整份转发到邮件或聊天
