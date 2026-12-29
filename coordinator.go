@@ -83,8 +83,10 @@ func recordEvent(project, taskID, from, to, reason string) {
 	}
 	eventMu.Lock()
 	defer eventMu.Unlock()
-	_ = os.MkdirAll(dirsFor(project).base, 0o755)
-	f, err := os.OpenFile(eventsPath(project), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err := ensureStateBase(project); err != nil {
+		return
+	}
+	f, err := openStateFile(eventsPath(project), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return
 	}
@@ -123,27 +125,48 @@ func readEvents(project string, limit int) []jsonMap {
 // codeFingerprint hashes the task branch head plus the worktree's
 // uncommitted diff and untracked file contents, so any code change after
 // approval invalidates the approval.
-func codeFingerprint(project string, data jsonMap) string {
+func codeFingerprint(project string, data jsonMap) (string, error) {
 	id := getString(data, "id", "")
 	branch := getString(data, "branch", "")
+	if branch == "" {
+		return "", fmt.Errorf(tr("任务缺少分支，无法生成代码指纹"))
+	}
+	head := git(project, 30*time.Second,
+		"rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	if head.err != nil || head.code != 0 {
+		return "", fmt.Errorf(tr("无法读取任务分支：%s"), gitFailure(head))
+	}
 	h := sha256.New()
-	head := strings.TrimSpace(git(project, 30*time.Second,
-		"rev-parse", "--verify", "--quiet", "refs/heads/"+branch).stdout)
-	fmt.Fprintf(h, "branch:%s\nhead:%s\n", branch, head)
+	fmt.Fprintf(h, "branch:%s\nhead:%s\n", branch, strings.TrimSpace(head.stdout))
 	worktree := filepath.Join(dirsFor(project).worktrees, id)
-	if fileExists(worktree) {
+	info, statErr := os.Lstat(worktree)
+	if statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return "", fmt.Errorf(tr("任务 worktree 不是普通目录：%s"), worktree)
+		}
 		diff := git(worktree, 60*time.Second, "diff", "HEAD")
+		if diff.err != nil || diff.code != 0 {
+			return "", fmt.Errorf(tr("无法生成代码指纹：%s"), gitFailure(diff))
+		}
 		h.Write([]byte(diff.stdout))
-		for _, e := range changedEntries(worktree) {
+		entries, err := changedEntries(worktree)
+		if err != nil {
+			return "", err
+		}
+		for _, e := range entries {
 			fmt.Fprintf(h, "entry:%s %s\n", e.code, e.path)
 			if e.code == "??" {
-				if content, err := os.ReadFile(filepath.Join(worktree, filepath.FromSlash(e.path))); err == nil {
-					h.Write(content)
+				content, err := os.ReadFile(filepath.Join(worktree, filepath.FromSlash(e.path)))
+				if err != nil {
+					return "", fmt.Errorf(tr("无法读取未跟踪文件 %s：%w"), e.path, err)
 				}
+				h.Write(content)
 			}
 		}
+	} else if !os.IsNotExist(statErr) {
+		return "", fmt.Errorf(tr("无法检查任务 worktree：%w"), statErr)
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // ---- review / rework ----
@@ -172,18 +195,18 @@ type reviewOutcome struct {
 func cmdReview(project, id string, o reviewOptions) int {
 	project = absPath(project)
 	if !validTaskID(id) {
-		fmt.Println("任务 id 格式不合法。")
+		fmt.Println(tr("任务 id 格式不合法。"))
 		return 2
 	}
 	outcome, err := applyReview(project, id, o)
 	if outcome.ToStatus != "" {
 		if outcome.ToStatus == "approved" {
-			fmt.Printf("任务 %s 已审查通过（approved），可运行 merge 合并。\n", id)
+			fmt.Printf(tr("任务 %s 已审查通过（approved），可运行 merge 合并。\n"), id)
 		} else {
-			fmt.Printf("任务 %s 已拒绝（rejected）。\n", id)
+			fmt.Printf(tr("任务 %s 已拒绝（rejected）。\n"), id)
 		}
 		if outcome.ReworkTaskID != "" {
-			fmt.Printf("返工任务已入队：%s（第 %d/%d 轮，原任务 %s）\n",
+			fmt.Printf(tr("返工任务已入队：%s（第 %d/%d 轮，原任务 %s）\n"),
 				outcome.ReworkTaskID, outcome.ReworkRound, maxReworkRounds, id)
 		}
 	}
@@ -200,15 +223,18 @@ func cmdReview(project, id string, o reviewOptions) int {
 func applyReview(project, id string, o reviewOptions) (reviewOutcome, error) {
 	var outcome reviewOutcome
 	if o.approve == o.reject {
-		return outcome, fmt.Errorf("review 需要 --approve 或 --reject 之一")
+		return outcome, fmt.Errorf(tr("review 需要 --approve 或 --reject 之一"))
 	}
 	if o.rework && !o.reject {
-		return outcome, fmt.Errorf("--rework 只能与 --reject 一起使用")
+		return outcome, fmt.Errorf(tr("--rework 只能与 --reject 一起使用"))
 	}
-	dirs := ensureProjectDirs(project)
+	dirs, err := ensureProjectDirs(project)
+	if err != nil {
+		return outcome, fmt.Errorf(tr("项目状态目录不安全，拒绝审查：%w"), err)
+	}
 	data, ok := loadResultMap(project, id)
 	if !ok {
-		return outcome, fmt.Errorf("任务 %s 没有结果记录，不能审查", id)
+		return outcome, fmt.Errorf(tr("任务 %s 没有结果记录，不能审查"), id)
 	}
 	status := getString(data, "status", "")
 	decision := "approved"
@@ -216,11 +242,14 @@ func applyReview(project, id string, o reviewOptions) (reviewOutcome, error) {
 		decision = "rejected"
 	}
 	if !validTransition(status, decision) {
-		return outcome, fmt.Errorf("任务 %s 状态为 %s，不能流转到 %s（只有 needs_review/approved 可审查）",
+		return outcome, fmt.Errorf(tr("任务 %s 状态为 %s，不能流转到 %s（只有 needs_review/approved 可审查）"),
 			id, status, decision)
 	}
 	reviewer := firstNonEmpty(o.reviewer, "MuserQuest")
-	fingerprint := codeFingerprint(project, data)
+	fingerprint, fpErr := codeFingerprint(project, data)
+	if fpErr != nil {
+		return outcome, fmt.Errorf(tr("无法安全生成代码指纹，拒绝审查：%w"), fpErr)
+	}
 	reviewedAt := now()
 	data["review"] = jsonMap{
 		"decision": decision, "note": o.note, "reviewer": reviewer,
@@ -262,22 +291,22 @@ func applyReview(project, id string, o reviewOptions) (reviewOutcome, error) {
 func enqueueRework(project string, data jsonMap, note string) (string, int, error) {
 	round, _ := toInt(data["rework_round"])
 	if round >= maxReworkRounds {
-		return "", round, fmt.Errorf("任务 %s 已返工 %d 轮，达到上限 %d，不再自动返工，请人工介入",
+		return "", round, fmt.Errorf(tr("任务 %s 已返工 %d 轮，达到上限 %d，不再自动返工，请人工介入"),
 			getString(data, "id", ""), round, maxReworkRounds)
 	}
 	originalPrompt := getString(data, "prompt", "")
 	if originalPrompt == "" {
-		return "", round, fmt.Errorf("原任务结果未记录 prompt（旧版本任务），无法自动返工，请手动重新派工")
+		return "", round, fmt.Errorf(tr("原任务结果未记录 prompt（旧版本任务），无法自动返工，请手动重新派工"))
 	}
 	allowed, _ := toStringSlice(data["allowed_paths"])
 	forbidden, _ := toStringSlice(data["forbidden"])
 	acceptance, _ := toStringSlice(data["acceptance_commands"])
 	if strings.TrimSpace(note) == "" {
-		note = "未提供具体审查意见，请依据原任务说明与验收要求定位并修复问题。"
+		note = tr("未提供具体审查意见，请依据原任务说明与验收要求定位并修复问题。")
 	}
-	prompt := originalPrompt + "\n\n【返工要求】上一轮审查未通过，审查意见如下，请针对性修复，不要扩大范围：\n" + note
+	prompt := originalPrompt + tr("\n\n【返工要求】上一轮审查未通过，审查意见如下，请针对性修复，不要扩大范围：\n") + note
 	raw := jsonMap{
-		"title":               fmt.Sprintf("%s（返工%d）", getString(data, "title", "task"), round+1),
+		"title":               fmt.Sprintf(tr("%s（返工%d）"), getString(data, "title", "task"), round+1),
 		"prompt":              prompt,
 		"agent":               getString(data, "agent", ""),
 		"model":               getString(data, "model", ""),
@@ -293,7 +322,7 @@ func enqueueRework(project string, data jsonMap, note string) (string, int, erro
 	}
 	task, err := normalizeTask(raw, project)
 	if err != nil {
-		return "", round, fmt.Errorf("返工任务生成失败：%w", err)
+		return "", round, fmt.Errorf(tr("返工任务生成失败：%w"), err)
 	}
 	task["created_at"] = now()
 	task["callback_token"] = newCallbackToken()
@@ -475,7 +504,7 @@ func markBlocked(project, queuePath string, task jsonMap, dep string) {
 		return
 	}
 	task["status"] = "blocked"
-	task["blocked_reason"] = "依赖任务 " + dep + " 已终态但未合并"
+	task["blocked_reason"] = tr("依赖任务 ") + dep + tr(" 已终态但未合并")
 	_ = writeJSON(queuePath, task)
 	id := getString(task, "id", "")
 	recordEvent(project, id, "queued", "blocked", "dependency "+dep+" not merged")

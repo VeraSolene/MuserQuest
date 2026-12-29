@@ -50,14 +50,14 @@ func workerChoices(cfg jsonMap) []workerChoice {
 	for _, def := range workerRegistry {
 		ready, detail := workerStatus(cfg, def.Name)
 		choices = append(choices, workerChoice{
-			Name: def.Name, Label: def.Label, Description: def.Desc, Need: def.Need,
+			Name: def.Name, Label: tr(def.Label), Description: tr(def.Desc), Need: tr(def.Need),
 			Installed: ready, Detail: detail, CanInstall: true,
 		})
 	}
 	for _, name := range customWorkerNames(cfg) {
 		ready, detail := workerStatus(cfg, name)
 		choices = append(choices, workerChoice{
-			Name: name, Label: "自定义 CLI", Installed: ready, Detail: detail, CanInstall: false,
+			Name: name, Label: tr("自定义 CLI"), Installed: ready, Detail: detail, CanInstall: false,
 		})
 	}
 	return choices
@@ -65,7 +65,7 @@ func workerChoices(cfg jsonMap) []workerChoice {
 
 func promptWorkerChoice(r *bufio.Reader, out io.Writer, choices []workerChoice, defaultAgent string) (string, error) {
 	if len(choices) == 0 {
-		return "", fmt.Errorf("没有可选择的 Worker")
+		return "", fmt.Errorf(tr("没有可选择的 Worker"))
 	}
 	defaultName := ""
 	for _, choice := range choices {
@@ -77,36 +77,36 @@ func promptWorkerChoice(r *bufio.Reader, out io.Writer, choices []workerChoice, 
 	if defaultName == "" {
 		defaultName = choices[0].Name
 	}
-	fmt.Fprintln(out, "选择执行 Worker（未安装的内置 CLI 选择后会自动安装）：")
+	fmt.Fprintln(out, tr("选择执行 Worker（未安装的内置 CLI 选择后会自动安装）："))
 	for i, choice := range choices {
 		mark := "○"
 		detail := choice.Detail
 		if choice.Installed {
 			mark = "✓"
 		} else if choice.CanInstall {
-			detail = "未安装（选择后自动安装）"
+			detail = tr("未安装（选择后自动安装）")
 		} else {
-			detail = "未安装（自定义 CLI，请手动安装）"
+			detail = tr("未安装（自定义 CLI，请手动安装）")
 		}
 		selected := ""
 		if choice.Name == defaultName {
-			selected = " ← 默认"
+			selected = tr(" ← 默认")
 		}
 		fmt.Fprintf(out, "  %d) %-10s %-16s %s %s%s\n",
 			i+1, choice.Name, choice.Label, mark, detail, selected)
 		if choice.Description != "" {
 			extra := "     " + choice.Description
 			if choice.Need != "" {
-				extra += "；需要：" + choice.Need
+				extra += tr("；需要：") + choice.Need
 			}
 			fmt.Fprintln(out, extra)
 		}
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		fmt.Fprintf(out, "请输入编号或名称 [直接回车使用 %s]：", defaultName)
+		fmt.Fprintf(out, tr("请输入编号或名称 [直接回车使用 %s]："), defaultName)
 		line, err := r.ReadString('\n')
 		if err != nil && strings.TrimSpace(line) == "" {
-			return "", fmt.Errorf("未读取到 Worker 选择")
+			return "", fmt.Errorf(tr("未读取到 Worker 选择"))
 		}
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -121,12 +121,12 @@ func promptWorkerChoice(r *bufio.Reader, out io.Writer, choices []workerChoice, 
 			if n >= 1 && n <= len(choices) {
 				return choices[n-1].Name, nil
 			}
-			fmt.Fprintf(out, "编号需要在 1 到 %d 之间。\n", len(choices))
+			fmt.Fprintf(out, tr("编号需要在 1 到 %d 之间。\n"), len(choices))
 			continue
 		}
-		fmt.Fprintf(out, "没有名为 %q 的 Worker。\n", line)
+		fmt.Fprintf(out, tr("没有名为 %q 的 Worker。\n"), line)
 	}
-	return "", fmt.Errorf("连续三次没有选择有效 Worker")
+	return "", fmt.Errorf(tr("连续三次没有选择有效 Worker"))
 }
 
 type installSpec struct {
@@ -201,7 +201,7 @@ func workerInstallSpecs(agent, goos string, has func(string) bool) []installSpec
 		if goos == "windows" {
 			if ps := firstAvailableCommand(has, "powershell.exe", "powershell", "pwsh"); ps != "" {
 				specs = append(specs, installSpec{
-					Label: "Claude Code 官方 Windows 安装脚本",
+					Label: tr("Claude Code 官方 Windows 安装脚本"),
 					Name:  ps,
 					Args: []string{
 						"-NoProfile", "-ExecutionPolicy", "Bypass",
@@ -210,7 +210,7 @@ func workerInstallSpecs(agent, goos string, has func(string) bool) []installSpec
 				})
 			}
 		} else {
-			add(shellInstallSpec(has, "https://claude.ai/install.sh", "Claude Code 官方安装脚本"))
+			add(shellInstallSpec(has, "https://claude.ai/install.sh", tr("Claude Code 官方安装脚本")))
 		}
 		add(npmInstallSpec(has, "@anthropic-ai/claude-code", "npm: @anthropic-ai/claude-code"))
 		if goos == "darwin" {
@@ -220,7 +220,7 @@ func workerInstallSpecs(agent, goos string, has func(string) bool) []installSpec
 		if goos == "windows" {
 			add(npmInstallSpec(has, "@opencode/cli", "npm: @opencode/cli"))
 		} else {
-			add(shellInstallSpec(has, "https://opencode.ai/v2/install", "OpenCode 官方安装脚本"))
+			add(shellInstallSpec(has, "https://opencode.ai/v2/install", tr("OpenCode 官方安装脚本")))
 			add(npmInstallSpec(has, "@opencode/cli", "npm: @opencode/cli"))
 			add(brewInstallSpec(has, []string{"install", "opencode"}, "Homebrew: opencode"))
 		}
@@ -267,18 +267,18 @@ func installWorker(agent string) error {
 		return err == nil
 	})
 	if len(specs) == 0 {
-		return fmt.Errorf("缺少可用的安装工具（npm、Homebrew 或官方安装脚本所需的命令）")
+		return fmt.Errorf(tr("缺少可用的安装工具（npm、Homebrew 或官方安装脚本所需的命令）"))
 	}
 	var failures []string
 	for _, spec := range specs {
-		fmt.Printf("尝试通过 %s 安装 %s…\n", spec.Label, agent)
+		fmt.Printf(tr("尝试通过 %s 安装 %s…\n"), spec.Label, agent)
 		p := runCmd(10*time.Minute, "", "", spec.Name, spec.Args...)
 		refreshWorkerPATH()
 		if p.err == nil && p.code == 0 {
 			if ready, _ := workerStatus(jsonMap{}, agent); ready {
 				return nil
 			}
-			failures = append(failures, spec.Label+" 返回成功，但未检测到可执行文件")
+			failures = append(failures, spec.Label+tr(" 返回成功，但未检测到可执行文件"))
 			continue
 		}
 		failures = append(failures, spec.Label+"："+shortCommandError(spec.Label, p).Error())
@@ -295,22 +295,22 @@ func ensureWorkerReady(cfg jsonMap, agent string, out io.Writer) error {
 	}
 	def, builtin := workerByName(agent)
 	if !builtin {
-		fmt.Fprintf(out, "提示：未检测到自定义 Worker %s；请确认 agent_commands 的可执行文件已安装。\n", agent)
+		fmt.Fprintf(out, tr("提示：未检测到自定义 Worker %s；请确认 agent_commands 的可执行文件已安装。\n"), agent)
 		return nil
 	}
 	if os.Getenv("MUSERQUEST_NO_AUTO_INSTALL") == "1" {
 		return nil
 	}
-	fmt.Fprintf(out, "未检测到 %s，正在自动安装…\n", def.Label)
+	fmt.Fprintf(out, tr("未检测到 %s，正在自动安装…\n"), def.Label)
 	if err := installWorker(agent); err != nil {
-		return fmt.Errorf("自动安装 %s 失败：%w", def.Label, err)
+		return fmt.Errorf(tr("自动安装 %s 失败：%w"), def.Label, err)
 	}
 	refreshWorkerPATH()
 	if ready, detail := workerStatus(cfg, agent); ready {
-		fmt.Fprintf(out, "已自动安装 %s（%s）。\n", def.Label, detail)
+		fmt.Fprintf(out, tr("已自动安装 %s（%s）。\n"), def.Label, detail)
 		return nil
 	}
-	return fmt.Errorf("已尝试自动安装 %s，但仍未检测到可执行文件；请重新打开终端后再试", def.Label)
+	return fmt.Errorf(tr("已尝试自动安装 %s，但仍未检测到可执行文件；请重新打开终端后再试"), def.Label)
 }
 
 // knownWorkerPaths covers official per-user install locations used by

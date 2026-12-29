@@ -33,7 +33,7 @@
 ## Worker 隔离（v0.10.0 新增，未发布改动加强）
 
 - 新项目默认 `worker_sandbox: "required"`，对 Worker 与验收命令生效。macOS 对所有 Worker 使用 `sandbox-exec`；Linux 使用 `bubblewrap`（`bwrap`）；Windows 与其他平台必须配置 `worker_sandbox_command` 接入外部容器/VM，无法建立隔离时任务被拒绝。
-- macOS 的 `required` 阻止写入当前项目根（worktree 与其私有 Git 目录除外）、其他已注册项目、`MUSERQUEST_HOME`、shell 启动文件、`~/.local/bin` 和 `~/Library/LaunchAgents`，并阻止读取当前项目状态（worktree 与其私有 Git 目录除外）、其他已注册项目、`MUSERQUEST_HOME` 和常见凭据目录。Codex 的内部沙箱在外部隔离下自动关闭以避免嵌套；OpenCode 直接使用外部隔离。验收可能执行 Worker 改过的测试脚本，必须在同一隔离内运行。
+- macOS 的 `required` 阻止写入当前项目根（worktree 与其私有 Git 目录除外）、其他已注册项目、`MUSERQUEST_HOME`、shell 启动文件、`~/.local/bin` 和 `~/Library/LaunchAgents`，并阻止读取当前项目状态（worktree 与其私有 Git 目录除外）、其他已注册项目、`MUSERQUEST_HOME` 和常见凭据目录。外层隔离启用时是 Codex 的唯一策略：Codex 自身 read-only/workspace-write 沙箱（包括 `--sandbox`/`-s` 的分离与等号形式以及缺省参数）被替换为 `danger-full-access`，app-server 的 `thread/start` 同步；显式 bypass 参数被尊重。OpenCode 直接使用外部隔离。验收可能执行 Worker 改过的测试脚本，必须在同一隔离内运行。
 - Linux `bwrap` 以只读根启动，仅工作树、私有 Git 目录与必要的 Worker 状态目录可写，并隐藏 MuserQuest 状态、其他注册项目和常见凭据目录。`worker_sandbox_command` 是 argv 前缀，MuserQuest 在其后追加 Worker 可执行文件与参数；隔离强度由用户的容器/VM 包装器负责。
 - 已有的 `"auto"`/`"off"` 项目不会自动升级；macOS 的 `"auto"` 仍只覆盖 Codex/OpenCode。`"off"` 可关闭隔离，`"external"` 明确要求外部命令。该功能不是完整系统沙箱：网络以及上述之外的其他路径读写通常仍开放。
 

@@ -202,6 +202,22 @@ func TestCodexExternalSandboxArgs(t *testing.T) {
 	if short[3] != "danger-full-access" {
 		t.Fatalf("short codex sandbox flag not updated: %v", short)
 	}
+	equals := codexExternalSandboxArgs([]string{"codex", "exec", "--sandbox=workspace-write", "-m", "model"})
+	if equals[2] != "--sandbox=danger-full-access" {
+		t.Fatalf("codex --sandbox= form not updated: %v", equals)
+	}
+	shortEquals := codexExternalSandboxArgs([]string{"codex", "exec", "-s=read-only"})
+	if shortEquals[2] != "-s=danger-full-access" {
+		t.Fatalf("codex -s= form not updated: %v", shortEquals)
+	}
+	missing := codexExternalSandboxArgs([]string{"codex", "exec", "-m", "model", "-"})
+	if len(missing) != 7 || missing[2] != "--sandbox" || missing[3] != "danger-full-access" {
+		t.Fatalf("missing codex sandbox flag was not injected: %v", missing)
+	}
+	bypass := codexExternalSandboxArgs([]string{"codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "-"})
+	if len(bypass) != 4 {
+		t.Fatalf("bypass flag should not gain a duplicate sandbox flag: %v", bypass)
+	}
 }
 
 func TestWorkerSandboxAutoScope(t *testing.T) {

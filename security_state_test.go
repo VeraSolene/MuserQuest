@@ -254,15 +254,26 @@ func TestChangedFilesFromBaseIncludesCommittedChanges(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "UNTRACKED.txt"), []byte("untracked\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	files := strings.Join(changedFilesFromBase(dir, base), "\n")
+	changed, err := changedFilesFromBase(dir, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := strings.Join(changed, "\n")
 	if !strings.Contains(files, "COMMITTED.txt") || !strings.Contains(files, "UNTRACKED.txt") {
 		t.Fatalf("changedFilesFromBase missed changes: %q", files)
 	}
-	stat := diffStatFromBase(dir, base)
+	stat, err := diffStatFromBase(dir, base)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(stat, "COMMITTED.txt") || !strings.Contains(stat, "UNTRACKED.txt") {
 		t.Fatalf("diffStatFromBase missed changes: %q", stat)
 	}
-	between := strings.Join(changedFilesBetween(dir, base, "HEAD"), "\n")
+	betweenFiles, err := changedFilesBetween(dir, base, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	between := strings.Join(betweenFiles, "\n")
 	if !strings.Contains(between, "COMMITTED.txt") || strings.Contains(between, "UNTRACKED.txt") {
 		t.Fatalf("changedFilesBetween wrong: %q", between)
 	}

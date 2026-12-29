@@ -123,7 +123,10 @@ func TestUsedModelsByAgentScansProjects(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("MUSERQUEST_HOME", home)
 	project := t.TempDir()
-	dirs := ensureProjectDirs(project)
+	dirs, err := ensureProjectDirs(project)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := writeJSON(dirs.config, jsonMap{
 		"agent": "opencode", "default_model": "opencode/default-used",
 	}); err != nil {

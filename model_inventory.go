@@ -70,7 +70,7 @@ func buildModelInventoryWith(project string, choices []workerChoice, discover fu
 			Models: []modelInventoryModel{},
 		}
 		if !choice.Installed {
-			view.DiscoveryError = "Worker 未安装，未探测模型"
+			view.DiscoveryError = tr("Worker 未安装，未探测模型")
 			snapshot.Workers = append(snapshot.Workers, view)
 			continue
 		}
@@ -85,7 +85,7 @@ func buildModelInventoryWith(project string, choices []workerChoice, discover fu
 			if catalog.Default != "" {
 				view.SuggestedDefault = catalog.Default
 			}
-			view.DiscoveryError = "自定义 CLI 无法自动枚举模型；只能列出当前项目或历史已使用的模型，完整模型名可手动指定"
+			view.DiscoveryError = tr("自定义 CLI 无法自动枚举模型；只能列出当前项目或历史已使用的模型，完整模型名可手动指定")
 			snapshot.Workers = append(snapshot.Workers, view)
 			continue
 		}
@@ -118,13 +118,20 @@ func buildModelInventory(project string) modelInventorySnapshot {
 func cmdModels(project string, asJSON bool) int {
 	project = absPath(project)
 	if !fileExists(filepath.Join(project, ".muserquest", "config.json")) {
-		fmt.Fprintf(os.Stderr, "项目尚未初始化 MuserQuest：%s\n", project)
+		fmt.Fprintf(os.Stderr, tr("项目尚未初始化 MuserQuest：%s\n"), project)
 		return 1
 	}
-	ensurePMDirs(project)
+	if err := ensurePMDirs(project); err != nil {
+		fmt.Fprintf(os.Stderr, tr("无法准备 PM 状态目录：%v\n"), err)
+		return 1
+	}
+	if err := validateProjectStateLayout(project); err != nil {
+		fmt.Fprintf(os.Stderr, tr("无法检查状态目录：%v\n"), err)
+		return 1
+	}
 	snapshot := buildModelInventory(project)
 	if err := writeJSON(modelInventoryPath(project), snapshot); err != nil {
-		fmt.Fprintf(os.Stderr, "写入模型目录失败：%v\n", err)
+		fmt.Fprintf(os.Stderr, tr("写入模型目录失败：%v\n"), err)
 		return 1
 	}
 	// Publish the catalog pointer immediately so a manager does not need
@@ -139,8 +146,8 @@ func cmdModels(project string, asJSON bool) int {
 		fmt.Print(string(data))
 		return 0
 	}
-	fmt.Printf("模型目录已更新：%s\n", modelInventoryPath(project))
-	fmt.Printf("项目默认：%s / %s\n", snapshot.DefaultWorker, snapshot.DefaultModel)
+	fmt.Printf(tr("模型目录已更新：%s\n"), modelInventoryPath(project))
+	fmt.Printf(tr("项目默认：%s / %s\n"), snapshot.DefaultWorker, snapshot.DefaultModel)
 	for _, worker := range snapshot.Workers {
 		mark := "○"
 		if worker.Installed {
@@ -152,19 +159,19 @@ func cmdModels(project string, asJSON bool) int {
 		}
 		if worker.Installed {
 			if worker.Complete {
-				line += fmt.Sprintf("：%d 个模型", len(worker.Models))
+				line += fmt.Sprintf(tr("：%d 个模型"), len(worker.Models))
 			} else {
-				line += fmt.Sprintf("：%d 个模型（不完整）", len(worker.Models))
+				line += fmt.Sprintf(tr("：%d 个模型（不完整）"), len(worker.Models))
 			}
 			if worker.SuggestedDefault != "" {
-				line += "，建议默认 " + worker.SuggestedDefault
+				line += tr("，建议默认 ") + worker.SuggestedDefault
 			}
 		} else {
-			line += "：未安装"
+			line += tr("：未安装")
 		}
 		fmt.Println(line)
 		if worker.DiscoveryError != "" {
-			fmt.Printf("    提示：%s\n", compactInventoryText(worker.DiscoveryError, 180))
+			fmt.Printf(tr("    提示：%s\n"), compactInventoryText(worker.DiscoveryError, 180))
 		}
 	}
 	return 0

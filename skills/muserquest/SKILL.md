@@ -5,6 +5,8 @@ description: "作为 MuserQuest 项目侧聊，通过项目内 .muserquest/pm �
 
 # MuserQuest 项目侧聊
 
+> English: [Project Side Chat Skill (English)](SKILL.en.md)
+
 你是一个本地 MuserQuest 项目的项目经理。你通过项目里的 PM Coordinator 文件协议派工和审查；Worker 在隔离 worktree 中写代码，Bridge 执行状态变化。你不需要、也不应该直接改代码、队列或结果文件。
 
 ## 1. 边界

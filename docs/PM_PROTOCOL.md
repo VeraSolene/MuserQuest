@@ -1,5 +1,7 @@
 # PM Coordinator 文件协议（v1）
 
+> English: [PM Coordinator File Protocol (v1, English)](PM_PROTOCOL.en.md)
+
 PM Coordinator 让项目侧聊（Muse）在不执行 shell 的情况下，通过本地文件向 MuserQuest 派工、提交审查决定和请求合并。协议完全在项目目录内运行，不经过网络；请求由本机 Bridge 校验并执行。
 
 > v1 不创建项目、不向聊天推送消息，也不代替用户授权目录。项目必须先用 `muserquest init` 初始化，并且有 `muserquest bridge daemon` 或 `muserquest run-once` 在运行，请求才会被处理。

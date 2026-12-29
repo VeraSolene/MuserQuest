@@ -89,23 +89,55 @@ func workerGitDir(worktree string) (string, error) {
 	p := git(worktree, 30*time.Second, "rev-parse", "--absolute-git-dir")
 	dir := strings.TrimSpace(p.stdout)
 	if p.code != 0 || dir == "" {
-		return "", fmt.Errorf("无法确定任务 worktree 的 Git 目录")
+		return "", fmt.Errorf(tr("无法确定任务 worktree 的 Git 目录"))
 	}
 	return canonicalWorkerPath(dir), nil
 }
 
-// codexExternalSandboxArgs disables Codex's own workspace-write sandbox
-// when MuserQuest has already wrapped the process with external containment.
-// Nested seatbelt sandboxes fail, and Codex explicitly supports running
-// under an external sandbox.
+// codexExternalSandboxArgs makes MuserQuest's outer sandbox the sole
+// sandbox policy for a Codex Worker. Codex's own read-only or
+// workspace-write sandbox must not nest inside sandbox-exec/bwrap or an
+// external wrapper, so every explicit sandbox mode is replaced with
+// danger-full-access. If the command has no sandbox flag, inject one
+// after the exec subcommand (or after the executable for a top-level
+// invocation). An explicit bypass flag already disables Codex's sandbox.
 func codexExternalSandboxArgs(cmd []string) []string {
 	out := append([]string{}, cmd...)
-	for i := 1; i+1 < len(out); i++ {
-		if (out[i] == "--sandbox" || out[i] == "-s") && out[i+1] == "workspace-write" {
-			out[i+1] = "danger-full-access"
+	found := false
+	bypass := false
+	for i := 1; i < len(out); i++ {
+		switch {
+		case out[i] == "--sandbox" || out[i] == "-s":
+			found = true
+			if i+1 < len(out) {
+				out[i+1] = "danger-full-access"
+				i++
+			}
+		case strings.HasPrefix(out[i], "--sandbox="):
+			out[i] = "--sandbox=danger-full-access"
+			found = true
+		case strings.HasPrefix(out[i], "-s="):
+			out[i] = "-s=danger-full-access"
+			found = true
+		case out[i] == "--dangerously-bypass-approvals-and-sandbox":
+			bypass = true
 		}
 	}
-	return out
+	if found || bypass {
+		return out
+	}
+	insertAt := 1
+	for i := 1; i < len(out); i++ {
+		if out[i] == "exec" {
+			insertAt = i + 1
+			break
+		}
+	}
+	withFlag := make([]string, 0, len(out)+2)
+	withFlag = append(withFlag, out[:insertAt]...)
+	withFlag = append(withFlag, "--sandbox", "danger-full-access")
+	withFlag = append(withFlag, out[insertAt:]...)
+	return withFlag
 }
 
 func workerSandboxCommand(cfg jsonMap) ([]string, bool) {
@@ -140,12 +172,12 @@ func workerIsolationSummary(cfg jsonMap) string {
 			if _, err := exec.LookPath("bwrap"); err == nil {
 				return "Linux bubblewrap（required）"
 			}
-			return "required，但未找到 bubblewrap；请安装 bubblewrap 或配置 worker_sandbox_command"
+			return tr("required，但未找到 bubblewrap；请安装 bubblewrap 或配置 worker_sandbox_command")
 		default:
-			return "required，但需要配置 worker_sandbox_command（容器/VM）"
+			return tr("required，但需要配置 worker_sandbox_command（容器/VM）")
 		}
 	case "auto":
-		return "auto（macOS 上仅 Codex/OpenCode）"
+		return tr("auto（macOS 上仅 Codex/OpenCode）")
 	case "macos-sandbox-exec":
 		return "macOS sandbox-exec"
 	case "bwrap", "linux-bwrap":
@@ -166,7 +198,7 @@ func prepareWorkerSandbox(project, worktree, id, agent string, cfg jsonMap) (*wo
 		return &workerSandbox{Mode: "off", DisabledReason: "worker_sandbox=off"}, nil
 	case "auto", "macos-sandbox-exec", "bwrap", "linux-bwrap", "external", "required":
 	default:
-		return nil, fmt.Errorf("worker_sandbox 只能是 auto、off、macos-sandbox-exec、bwrap、external 或 required，当前为 %q", mode)
+		return nil, fmt.Errorf(tr("worker_sandbox 只能是 auto、off、macos-sandbox-exec、bwrap、external 或 required，当前为 %q"), mode)
 	}
 	if mode == "auto" {
 		if runtime.GOOS != "darwin" {
@@ -196,18 +228,18 @@ func prepareWorkerSandbox(project, worktree, id, agent string, cfg jsonMap) (*wo
 		case "linux":
 			return prepareBwrapSandbox(project, worktree, agent)
 		default:
-			return nil, fmt.Errorf("worker_sandbox=required 在 %s 上需要配置 worker_sandbox_command（外部容器/VM 隔离）", platformName())
+			return nil, fmt.Errorf(tr("worker_sandbox=required 在 %s 上需要配置 worker_sandbox_command（外部容器/VM 隔离）"), platformName())
 		}
 	}
 	if mode == "macos-sandbox-exec" {
 		if runtime.GOOS != "darwin" {
-			return nil, fmt.Errorf("worker_sandbox=macos-sandbox-exec 只在 macOS 可用")
+			return nil, fmt.Errorf(tr("worker_sandbox=macos-sandbox-exec 只在 macOS 可用"))
 		}
 		return prepareMacSandbox(project, worktree, id, true)
 	}
 	// bwrap / linux-bwrap
 	if runtime.GOOS != "linux" {
-		return nil, fmt.Errorf("worker_sandbox=%s 只在 Linux 可用", mode)
+		return nil, fmt.Errorf(tr("worker_sandbox=%s 只在 Linux 可用"), mode)
 	}
 	return prepareBwrapSandbox(project, worktree, agent)
 }
@@ -216,7 +248,7 @@ func prepareMacSandbox(project, worktree, id string, strict bool) (*workerSandbo
 	launcher, err := exec.LookPath("sandbox-exec")
 	if err != nil {
 		if strict {
-			return nil, fmt.Errorf("找不到 sandbox-exec，无法启用严格 Worker 隔离")
+			return nil, fmt.Errorf(tr("找不到 sandbox-exec，无法启用严格 Worker 隔离"))
 		}
 		return &workerSandbox{Mode: "off", DisabledReason: "sandbox-exec unavailable"}, nil
 	}
@@ -234,7 +266,7 @@ func prepareMacSandbox(project, worktree, id string, strict bool) (*workerSandbo
 func prepareExternalSandbox(project, worktree string, cfg jsonMap) (*workerSandbox, error) {
 	parts, ok := workerSandboxCommand(cfg)
 	if !ok {
-		return nil, fmt.Errorf("worker_sandbox=external/required 需要非空 worker_sandbox_command")
+		return nil, fmt.Errorf(tr("worker_sandbox=external/required 需要非空 worker_sandbox_command"))
 	}
 	gitDir, err := workerGitDir(worktree)
 	if err != nil {
@@ -252,7 +284,7 @@ func prepareExternalSandbox(project, worktree string, cfg jsonMap) (*workerSandb
 		parts[i] = replacer.Replace(parts[i])
 	}
 	if strings.TrimSpace(parts[0]) == "" {
-		return nil, fmt.Errorf("worker_sandbox_command 的第一个元素不能为空")
+		return nil, fmt.Errorf(tr("worker_sandbox_command 的第一个元素不能为空"))
 	}
 	return &workerSandbox{
 		Mode: "external", Launcher: parts[0], PrefixArgs: parts[1:],
@@ -263,7 +295,7 @@ func prepareExternalSandbox(project, worktree string, cfg jsonMap) (*workerSandb
 func prepareBwrapSandbox(project, worktree, agent string) (*workerSandbox, error) {
 	launcher, err := exec.LookPath("bwrap")
 	if err != nil {
-		return nil, fmt.Errorf("找不到 bubblewrap (bwrap)，无法启用严格 Worker 隔离；请安装 bubblewrap 或配置 worker_sandbox_command")
+		return nil, fmt.Errorf(tr("找不到 bubblewrap (bwrap)，无法启用严格 Worker 隔离；请安装 bubblewrap 或配置 worker_sandbox_command"))
 	}
 	project = canonicalWorkerPath(absPath(project))
 	worktree = canonicalWorkerPath(worktree)
@@ -273,7 +305,7 @@ func prepareBwrapSandbox(project, worktree, agent string) (*workerSandbox, error
 	}
 	mqHome := canonicalWorkerPath(homeDir())
 	if mqHome != "" && workerPathWithin(worktree, mqHome) {
-		return nil, fmt.Errorf("任务 worktree 位于 MUSERQUEST_HOME 内，严格 bwrap 隔离无法同时隐藏该目录")
+		return nil, fmt.Errorf(tr("任务 worktree 位于 MUSERQUEST_HOME 内，严格 bwrap 隔离无法同时隐藏该目录"))
 	}
 	hiddenDirs := map[string]bool{}
 	hiddenFiles := map[string]bool{}
@@ -382,7 +414,7 @@ func prepareBwrapSandbox(project, worktree, agent string) (*workerSandbox, error
 	for _, path := range required {
 		for _, parent := range selectedHidden {
 			if workerPathWithin(canonicalWorkerPath(path), parent) {
-				return nil, fmt.Errorf("严格 bwrap 隔离无法同时隐藏 %s 并允许写入 %s；请把项目或 Worker 状态移出该目录", parent, path)
+				return nil, fmt.Errorf(tr("严格 bwrap 隔离无法同时隐藏 %s 并允许写入 %s；请把项目或 Worker 状态移出该目录"), parent, path)
 			}
 		}
 	}
@@ -427,7 +459,7 @@ func prepareBwrapSandbox(project, worktree, agent string) (*workerSandbox, error
 	}
 	for _, dir := range stateDirs {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, fmt.Errorf("无法准备 Worker 状态目录 %s：%w", dir, err)
+			return nil, fmt.Errorf(tr("无法准备 Worker 状态目录 %s：%w"), dir, err)
 		}
 		args = append(args, "--bind", dir, dir)
 	}
@@ -566,11 +598,14 @@ func writeWorkerSandboxProfile(project, worktree, id string) (string, error) {
 	fmt.Fprintf(&b, "(allow file-write* (subpath %s))\n", sbplString(gitDir))
 
 	dir := filepath.Join(dirsFor(project).base, "sandbox")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := ensureStateBase(project); err != nil {
+		return "", err
+	}
+	if err := ensureStateDir(dir, 0o700, true); err != nil {
 		return "", err
 	}
 	path := filepath.Join(dir, id+".sb")
-	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+	if err := writeStateFile(path, []byte(b.String()), 0o600); err != nil {
 		return "", err
 	}
 	return path, nil

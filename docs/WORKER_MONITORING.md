@@ -1,5 +1,7 @@
 # Worker 原生实时监控接口
 
+> English: [WORKER_MONITORING.en.md](WORKER_MONITORING.en.md)
+
 原则：**不统一不同 Worker 的外部协议，只统一 MuserQuest 内部写入任务日志、结果 JSON 与 `monitor` 展示的活动信息。**
 
 代码中每个 Worker 保持独立适配文件，不使用一个跨厂商的“万能协议”：

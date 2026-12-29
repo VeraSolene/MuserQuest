@@ -40,8 +40,10 @@ func testEnv(t *testing.T) []string {
 	// without this the Coordinator would register tasks in the real user
 	// home while child CLI processes use the temporary one.
 	t.Setenv("MUSERQUEST_HOME", home)
+	t.Setenv("MUSERQUEST_LANG", "zh")
 	return append(os.Environ(),
 		"MUSERQUEST_HOME="+home,
+		"MUSERQUEST_LANG=zh",
 		"MUSERQUEST_NO_AUTO_INSTALL=1",
 		"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
 		"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com",
@@ -197,7 +199,10 @@ func TestDiffStatIncludesUntracked(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project, "HELLO.md"), []byte("MuserQuest verification OK\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	stat := diffStat(project)
+	stat, err := diffStat(project)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(stat, "HELLO.md") || !strings.Contains(stat, "new file") {
 		t.Fatalf("diff_stat must reflect untracked file, got %q", stat)
 	}
@@ -205,7 +210,10 @@ func TestDiffStatIncludesUntracked(t *testing.T) {
 
 func TestClaimDoesNotOverwriteRunning(t *testing.T) {
 	project := t.TempDir()
-	dirs := ensureProjectDirs(project)
+	dirs, err := ensureProjectDirs(project)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Same task id already running; queued copy must stay queued.
 	if err := os.WriteFile(filepath.Join(dirs.running, "t1.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
@@ -475,7 +483,10 @@ func TestLastLogLine(t *testing.T) {
 
 func TestRenderMonitorView(t *testing.T) {
 	project := t.TempDir()
-	dirs := ensureProjectDirs(project)
+	dirs, err := ensureProjectDirs(project)
+	if err != nil {
+		t.Fatal(err)
+	}
 	nowT := time.Now()
 	write := func(path string, data jsonMap) {
 		if err := writeJSON(path, data); err != nil {
@@ -762,7 +773,10 @@ func TestParseTokenUsage(t *testing.T) {
 
 func TestRenderCost(t *testing.T) {
 	project := t.TempDir()
-	dirs := ensureProjectDirs(project)
+	dirs, err := ensureProjectDirs(project)
+	if err != nil {
+		t.Fatal(err)
+	}
 	results := []jsonMap{
 		{"id": "t1", "title": "a", "agent": "codex", "model": "m1", "effort": "low",
 			"status": "merged", "duration_seconds": float64(60), "token_total": float64(1000)},

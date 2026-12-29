@@ -17,7 +17,11 @@ import (
 // daemon or a concurrent run-once) or when its Worker PID is still alive
 // (marking it now would race with worktree writes).
 func recoverInterruptedTasks(project string) int {
-	dirs := ensureProjectDirs(project)
+	dirs, err := ensureProjectDirs(project)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, tr("无法检查项目状态目录 %s：%v\n"), project, err)
+		return 0
+	}
 	running, _ := filepath.Glob(filepath.Join(dirs.running, "*.json"))
 	sort.Strings(running)
 	recovered := 0
@@ -54,14 +58,14 @@ func recoverInterruptedTasks(project string) int {
 			continue
 		}
 		status := "interrupted"
-		note := "Bridge 在任务完成前退出或系统重启；任务未完成，工作树与日志已保留"
+		note := tr("Bridge 在任务完成前退出或系统重启；任务未完成，工作树与日志已保留")
 		if fileExists(cancelFlagPath(project, id)) {
 			status = "cancelled"
-			note = "已取消（Bridge 重启后恢复）"
+			note = tr("已取消（Bridge 重启后恢复）")
 		}
 		result := interruptedResult(project, task, status, note)
 		if err := writeJSON(filepath.Join(dirs.results, id+".json"), result); err != nil {
-			fmt.Fprintf(os.Stderr, "无法写入中断任务结果 %s：%v\n", id, err)
+			fmt.Fprintf(os.Stderr, tr("无法写入中断任务结果 %s：%v\n"), id, err)
 			continue
 		}
 		recordEvent(project, id, "running", status, note)
@@ -70,7 +74,7 @@ func recoverInterruptedTasks(project string) int {
 		notifyCallback(project, task, result)
 		_ = os.Remove(path)
 		_ = os.Remove(cancelFlagPath(project, id))
-		fmt.Fprintf(os.Stderr, "任务 %s 已标记为 %s（Bridge 重启恢复）\n", id, status)
+		fmt.Fprintf(os.Stderr, tr("任务 %s 已标记为 %s（Bridge 重启恢复）\n"), id, status)
 		recovered++
 	}
 	return recovered
@@ -106,9 +110,10 @@ func interruptedResult(project string, task jsonMap, status, note string) taskRe
 	}
 	result.ReworkRound, _ = toInt(task["rework_round"])
 	result.TimeoutSeconds, _ = toInt(task["timeout_seconds"])
-	if fileExists(result.Worktree) {
-		result.ChangedFiles = orEmpty(changedFilesFromBase(result.Worktree, result.BaseCommit))
-		result.DiffStat = diffStatFromBase(result.Worktree, result.BaseCommit)
+	if isRealDir(result.Worktree) {
+		if changeErr := fillResultChanges(&result, result.Worktree, result.BaseCommit); changeErr != nil {
+			result.Error += tr("；无法安全计算任务改动：") + changeErr.Error()
+		}
 	}
 	if startT, ok := parseTimeValue(result.StartedAt); ok {
 		if finishT, ok := parseTimeValue(result.FinishedAt); ok {
@@ -116,7 +121,7 @@ func interruptedResult(project string, task jsonMap, status, note string) taskRe
 		}
 	}
 	if !fileExists(result.Log) {
-		_ = os.WriteFile(result.Log, []byte(note+"\n"), 0o644)
+		_ = writeStateFile(result.Log, []byte(note+"\n"), 0o644)
 	}
 	return result
 }

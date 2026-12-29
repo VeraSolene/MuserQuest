@@ -35,13 +35,13 @@ func (m modelOption) display() string {
 	}
 	var notes []string
 	if m.Current {
-		notes = append(notes, "当前项目默认")
+		notes = append(notes, tr("当前项目默认"))
 	}
 	if m.Used {
-		notes = append(notes, "已使用")
+		notes = append(notes, tr("已使用"))
 	}
 	if m.Suggested {
-		notes = append(notes, "建议")
+		notes = append(notes, tr("建议"))
 	}
 	if len(notes) > 0 {
 		label += "（" + strings.Join(notes, "，") + "）"
@@ -165,11 +165,11 @@ func parseGeminiModelList(output string) []modelOption {
 
 func claudeModelOptions() []modelOption {
 	return []modelOption{
-		{ID: "sonnet", Label: "最新 Sonnet"},
-		{ID: "opus", Label: "最新 Opus"},
-		{ID: "haiku", Label: "最新 Haiku"},
-		{ID: "fable", Label: "最新 Fable"},
-		{ID: "default", Label: "由 Claude Code 选择"},
+		{ID: "sonnet", Label: tr("最新 Sonnet")},
+		{ID: "opus", Label: tr("最新 Opus")},
+		{ID: "haiku", Label: tr("最新 Haiku")},
+		{ID: "fable", Label: tr("最新 Fable")},
+		{ID: "default", Label: tr("由 Claude Code 选择")},
 	}
 }
 
@@ -198,15 +198,15 @@ func shortCommandError(label string, p cmdResult) error {
 		detail = tail(detail, 500)
 	}
 	if detail == "" {
-		return fmt.Errorf("%s 失败（退出码 %d）", label, p.code)
+		return fmt.Errorf(tr("%s 失败（退出码 %d）"), label, p.code)
 	}
-	return fmt.Errorf("%s 失败：%s", label, detail)
+	return fmt.Errorf(tr("%s 失败：%s"), label, detail)
 }
 
 func workerAvailableModels(cfg jsonMap, agent string) ([]modelOption, error) {
 	exe := workerExecutable(cfg, agent)
 	if exe == "" {
-		return nil, fmt.Errorf("未检测到 %s 的可执行文件", agent)
+		return nil, fmt.Errorf(tr("未检测到 %s 的可执行文件"), agent)
 	}
 	switch agent {
 	case "codex":
@@ -231,7 +231,7 @@ func workerAvailableModels(cfg jsonMap, agent string) ([]modelOption, error) {
 		}
 		options := parseOpenCodeModelList(p.stdout)
 		if len(options) == 0 {
-			return nil, fmt.Errorf("opencode models 没有返回可识别的模型")
+			return nil, fmt.Errorf(tr("opencode models 没有返回可识别的模型"))
 		}
 		return options, nil
 	case "gemini":
@@ -348,34 +348,34 @@ func workerModelCatalog(cfg jsonMap, agent, current string) modelCatalog {
 func promptModelChoice(r *bufio.Reader, out io.Writer, agent string, catalog modelCatalog) (string, error) {
 	if catalog.DiscoveryErr != nil {
 		if len(catalog.Options) == 0 {
-			fmt.Fprintf(out, "无法读取 %s 的模型列表：%v\n", agent, catalog.DiscoveryErr)
+			fmt.Fprintf(out, tr("无法读取 %s 的模型列表：%v\n"), agent, catalog.DiscoveryErr)
 		} else {
-			fmt.Fprintf(out, "提示：没有完整读取到 %s 的实时模型列表（%v）；下面包含已有/建议模型。\n",
+			fmt.Fprintf(out, tr("提示：没有完整读取到 %s 的实时模型列表（%v）；下面包含已有/建议模型。\n"),
 				agent, catalog.DiscoveryErr)
 		}
 	}
 	if len(catalog.Options) > 0 {
-		fmt.Fprintf(out, "选择项目默认模型（%s）：\n", agent)
+		fmt.Fprintf(out, tr("选择项目默认模型（%s）：\n"), agent)
 		for i, option := range catalog.Options {
 			fmt.Fprintf(out, "  %d) %s\n", i+1, option.display())
 		}
 	}
 	for attempt := 0; attempt < 3; attempt++ {
 		if catalog.Default != "" {
-			fmt.Fprintf(out, "请输入编号或模型名 [直接回车使用 %s]：", catalog.Default)
+			fmt.Fprintf(out, tr("请输入编号或模型名 [直接回车使用 %s]："), catalog.Default)
 		} else {
-			fmt.Fprint(out, "请输入模型名：")
+			fmt.Fprint(out, tr("请输入模型名："))
 		}
 		line, err := r.ReadString('\n')
 		if err != nil && strings.TrimSpace(line) == "" {
-			return "", fmt.Errorf("未读取到模型选择")
+			return "", fmt.Errorf(tr("未读取到模型选择"))
 		}
 		line = strings.TrimSpace(line)
 		if line == "" {
 			if catalog.Default != "" {
 				return catalog.Default, nil
 			}
-			fmt.Fprintln(out, "需要输入一个模型名。")
+			fmt.Fprintln(out, tr("需要输入一个模型名。"))
 			continue
 		}
 		for _, option := range catalog.Options {
@@ -388,16 +388,16 @@ func promptModelChoice(r *bufio.Reader, out io.Writer, agent string, catalog mod
 				return catalog.Options[n-1].ID, nil
 			}
 			if len(catalog.Options) > 0 {
-				fmt.Fprintf(out, "编号需要在 1 到 %d 之间。\n", len(catalog.Options))
+				fmt.Fprintf(out, tr("编号需要在 1 到 %d 之间。\n"), len(catalog.Options))
 				continue
 			}
 		}
 		if !modelRe.MatchString(line) {
-			fmt.Fprintln(out, "模型名格式不合法：只能包含字母、数字、点、下划线、斜杠和连字符，且不能以符号开头。")
+			fmt.Fprintln(out, tr("模型名格式不合法：只能包含字母、数字、点、下划线、斜杠和连字符，且不能以符号开头。"))
 			continue
 		}
-		fmt.Fprintf(out, "将使用自定义模型：%s\n", line)
+		fmt.Fprintf(out, tr("将使用自定义模型：%s\n"), line)
 		return line, nil
 	}
-	return "", fmt.Errorf("连续三次没有选择有效模型")
+	return "", fmt.Errorf(tr("连续三次没有选择有效模型"))
 }

@@ -35,7 +35,7 @@ import (
 
 const version = "0.10.1"
 
-//go:embed templates/*.md
+//go:embed templates/*.md templates/en/*.md
 var templateFS embed.FS
 
 // ---- worker registry ----
@@ -58,6 +58,9 @@ type workerDef struct {
 	Guide        []string
 }
 
+// Worker metadata stores canonical Chinese source text; display sites
+// translate it with tr() at use time so package initialization does not
+// depend on the active language.
 var workerRegistry = []workerDef{
 	{
 		Name: "codex", Label: "Codex CLI",
@@ -137,7 +140,7 @@ var removedAPIWorkers = map[string]bool{
 func isRemovedAPIWorker(name string) bool { return removedAPIWorkers[name] }
 
 func removedWorkerHint(name string) string {
-	return fmt.Sprintf("Worker %s 已移除：API 型模型不能执行 shell，MuserQuest 只支持 CLI 型 Worker（%s），或在 config 的 agent_commands 中自定义 CLI。想用 DeepSeek/GLM/Kimi/Qwen 模型可通过 OpenCode 接入，Gemini 请用 Gemini CLI。请运行 muserquest setup 改选。",
+	return fmt.Sprintf(tr("Worker %s 已移除：API 型模型不能执行 shell，MuserQuest 只支持 CLI 型 Worker（%s），或在 config 的 agent_commands 中自定义 CLI。想用 DeepSeek/GLM/Kimi/Qwen 模型可通过 OpenCode 接入，Gemini 请用 Gemini CLI。请运行 muserquest setup 改选。"),
 		name, strings.Join(workerNames(), "/"))
 }
 
@@ -393,7 +396,7 @@ func whichVersion(name string) (installed bool, ver string) {
 func globalConfigPath() string { return filepath.Join(homeDir(), "config.json") }
 
 func loadGlobalConfig() jsonMap {
-	cfg := jsonMap{"default_agent": "codex", "max_workers": 2, "poll_seconds": 3}
+	cfg := jsonMap{"default_agent": "codex", "max_workers": 2, "poll_seconds": 3, "language": "zh"}
 	if stored, ok := readJSON(globalConfigPath(), jsonMap{}).(jsonMap); ok {
 		for k, v := range stored {
 			cfg[k] = v
@@ -455,14 +458,33 @@ func dirsFor(project string) projectDirs {
 	}
 }
 
-func ensureProjectDirs(project string) projectDirs {
+func ensureProjectDirs(project string) (projectDirs, error) {
 	d := dirsFor(project)
-	for _, p := range []string{d.queue, d.running, d.results, d.logs, d.worktrees} {
-		_ = os.MkdirAll(p, 0o755)
+	if err := ensureStateBase(project); err != nil {
+		return d, err
 	}
-	ensurePMDirs(project)
-	ensureStateGitignore(project)
-	return d
+	for _, p := range []string{d.queue, d.running, d.results, d.logs, d.worktrees} {
+		if err := ensureStateDir(p, 0o755, true); err != nil {
+			return d, err
+		}
+	}
+	if err := ensurePMDirs(project); err != nil {
+		return d, err
+	}
+	if err := ensureStateGitignore(project); err != nil {
+		return d, err
+	}
+	if err := ensureCallbacksDir(project); err != nil {
+		return d, err
+	}
+	if err := validateProjectStateLayout(project); err != nil {
+		return d, err
+	}
+	return d, nil
+}
+
+func ensureCallbacksDir(project string) error {
+	return ensureStateDir(filepath.Join(dirsFor(project).base, "callbacks"), 0o700, true)
 }
 
 func toStringSlice(v any) ([]string, bool) {
@@ -638,7 +660,7 @@ func versionOf(exe string) string {
 	if p.err != nil {
 		return fmt.Sprintf("version check failed: %v", p.err)
 	}
-	return "已安装"
+	return tr("已安装")
 }
 
 // ---- doctor / setup ----
@@ -654,13 +676,13 @@ func workerStatus(cfg jsonMap, name string) (ready bool, detail string) {
 	}
 	path, ok := detectWorkerBinary(name, binary)
 	if !ok {
-		return false, "未安装"
+		return false, tr("未安装")
 	}
 	return true, "CLI：" + versionOf(path)
 }
 
 func printWorkerList(cfg jsonMap, selected string) {
-	fmt.Println("可用 Worker（muserquest setup --agent <名称> 选择）：")
+	fmt.Println(tr("可用 Worker（muserquest setup --agent <名称> 选择）："))
 	for _, w := range workerRegistry {
 		ready, detail := workerStatus(cfg, w.Name)
 		mark := "○"
@@ -669,11 +691,11 @@ func printWorkerList(cfg jsonMap, selected string) {
 		}
 		sel := ""
 		if w.Name == selected {
-			sel = " ← 当前默认"
+			sel = tr(" ← 当前默认")
 		}
-		fmt.Printf("  %s %-9s %-16s %s%s\n", mark, w.Name, w.Label, detail, sel)
+		fmt.Printf("  %s %-9s %-16s %s%s\n", mark, w.Name, tr(w.Label), detail, sel)
 	}
-	fmt.Println("  自定义 CLI：config 的 agent_commands，见教程。想用 DeepSeek/GLM/Kimi/Qwen 模型可通过 OpenCode 接入。")
+	fmt.Println(tr("  自定义 CLI：config 的 agent_commands，见教程。想用 DeepSeek/GLM/Kimi/Qwen 模型可通过 OpenCode 接入。"))
 }
 
 // globalWorkerContext builds the Worker command catalog used by setup and
@@ -698,22 +720,22 @@ func printDoctor(agent string) int {
 		selected = getString(global, "default_agent", "codex")
 	}
 	cfg := globalWorkerContext(global)
-	fmt.Println("MuserQuest 环境检查（https://muser.quest）")
-	fmt.Printf("操作系统：%s %s / MuserQuest %s\n", platformName(), runtime.GOARCH, version)
-	fmt.Printf("默认执行 Worker：%s\n", selected)
+	fmt.Println(tr("MuserQuest 环境检查（https://muser.quest）"))
+	fmt.Printf(tr("操作系统：%s %s / MuserQuest %s\n"), platformName(), runtime.GOARCH, version)
+	fmt.Printf(tr("默认执行 Worker：%s\n"), selected)
 	gitOK, gitVer := whichVersion("git")
 	if gitOK {
 		fmt.Printf("✓ Git：%s\n", gitVer)
 	} else {
-		fmt.Println("✗ Git：未安装（必需依赖，worktree 隔离靠它）")
-		fmt.Println("提示：请按官方渠道安装：https://git-scm.com/downloads")
+		fmt.Println(tr("✗ Git：未安装（必需依赖，worktree 隔离靠它）"))
+		fmt.Println(tr("提示：请按官方渠道安装：https://git-scm.com/downloads"))
 		switch runtime.GOOS {
 		case "windows":
-			fmt.Println("  Windows 也可在 PowerShell 运行：winget install --id Git.Git -e")
+			fmt.Println(tr("  Windows 也可在 PowerShell 运行：winget install --id Git.Git -e"))
 		case "darwin":
-			fmt.Println("  macOS 也可运行：xcode-select --install")
+			fmt.Println(tr("  macOS 也可运行：xcode-select --install"))
 		case "linux":
-			fmt.Println("  Linux 可用系统包管理器安装 git 包。")
+			fmt.Println(tr("  Linux 可用系统包管理器安装 git 包。"))
 		}
 	}
 	printWorkerList(cfg, selected)
@@ -722,16 +744,16 @@ func printDoctor(agent string) int {
 		return 2
 	}
 	if !isKnownWorker(cfg, selected) {
-		fmt.Printf("\n未知 Worker：%s。可用：%s，或在 config 中自定义。\n",
+		fmt.Printf(tr("\n未知 Worker：%s。可用：%s，或在 config 中自定义。\n"),
 			selected, strings.Join(workerNames(), "/"))
 		return 2
 	}
 	ready, detail := workerStatus(cfg, selected)
 	if !ready {
-		fmt.Printf("\n所选 Worker（%s）尚不可用：%s\n", selected, detail)
+		fmt.Printf(tr("\n所选 Worker（%s）尚不可用：%s\n"), selected, detail)
 		if w, ok := workerByName(selected); ok {
 			for _, line := range w.Guide {
-				fmt.Printf("- %s\n", line)
+				fmt.Printf("- %s\n", tr(line))
 			}
 		}
 		return 2
@@ -739,7 +761,7 @@ func printDoctor(agent string) int {
 	if !gitOK {
 		return 2
 	}
-	fmt.Println("\nBridge：可用（muserquest bridge daemon / run-once）")
+	fmt.Println(tr("\nBridge：可用（muserquest bridge daemon / run-once）"))
 	return 0
 }
 
@@ -767,7 +789,7 @@ func cmdSetup(agent string, maxWorkers int) int {
 		return 2
 	}
 	if !isKnownWorker(probe, agent) {
-		fmt.Printf("未知 Worker：%s。可用：%s，或先在 config 中自定义 agent_commands。\n",
+		fmt.Printf(tr("未知 Worker：%s。可用：%s，或先在 config 中自定义 agent_commands。\n"),
 			agent, strings.Join(workerNames(), "/"))
 		return 2
 	}
@@ -781,25 +803,33 @@ func cmdSetup(agent string, maxWorkers int) int {
 		fmt.Println(err)
 		return 1
 	}
-	fmt.Printf("已保存默认 Worker：%s；最大并行 Worker：%d\n", agent, maxWorkers)
+	fmt.Printf(tr("已保存默认 Worker：%s；最大并行 Worker：%d\n"), agent, maxWorkers)
 	return printDoctor(agent)
 }
 
 // ---- init ----
 
 func templateContent(name string) (string, bool) {
+	names := []string{name}
+	if isEnglishCLI() {
+		names = []string{"en/" + name, name}
+	}
 	var candidates []string
 	if exe, err := os.Executable(); err == nil {
 		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = resolved
 		}
 		exeDir := filepath.Dir(exe)
-		candidates = append(candidates,
-			filepath.Join(exeDir, "templates", name),
-			filepath.Join(exeDir, "..", "templates", name),
-		)
+		for _, candidate := range names {
+			candidates = append(candidates,
+				filepath.Join(exeDir, "templates", candidate),
+				filepath.Join(exeDir, "..", "templates", candidate),
+			)
+		}
 	}
-	candidates = append(candidates, filepath.Join(homeDir(), "app", "templates", name))
+	for _, candidate := range names {
+		candidates = append(candidates, filepath.Join(homeDir(), "app", "templates", candidate))
+	}
 	// Never read templates from the current working directory: a project
 	// checked out under another project (or an unrelated cwd) must not be
 	// able to inject AGENTS.md/report content into a newly initialized
@@ -810,8 +840,10 @@ func templateContent(name string) (string, bool) {
 			return string(data), true
 		}
 	}
-	if data, err := templateFS.ReadFile("templates/" + name); err == nil {
-		return string(data), true
+	for _, candidate := range names {
+		if data, err := templateFS.ReadFile("templates/" + candidate); err == nil {
+			return string(data), true
+		}
 	}
 	return "", false
 }
@@ -831,14 +863,19 @@ func copyTemplate(name, dest string, replacements map[string]string) {
 	_ = os.WriteFile(dest, []byte(text), 0o644)
 }
 
-func ensureGitignore(project string) {
+func ensureGitignore(project string) error {
 	path := filepath.Join(project, ".gitignore")
+	if err := ensureStateFile(path); err != nil {
+		return err
+	}
 	var lines []string
 	if data, err := os.ReadFile(path); err == nil {
 		lines = strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
 		for len(lines) > 0 && lines[len(lines)-1] == "" {
 			lines = lines[:len(lines)-1]
 		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf(tr("无法读取 .gitignore：%w"), err)
 	}
 	wanted := []string{".muserquest/queue/", ".muserquest/running/", ".muserquest/results/",
 		".muserquest/logs/", ".muserquest/worktrees/", ".muserquest/callbacks/",
@@ -861,8 +898,11 @@ func ensureGitignore(project string) {
 		}
 	}
 	if changed {
-		_ = os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // ensureStateGitignore protects local runtime state for projects created
@@ -870,8 +910,11 @@ func ensureGitignore(project string) {
 // logs or callback records. A nested ignore file is repository-local and
 // never dirties the tracked root .gitignore. The self-entry keeps the
 // ignore file itself out of `git add -A`.
-func ensureStateGitignore(project string) {
+func ensureStateGitignore(project string) error {
 	path := filepath.Join(dirsFor(project).base, ".gitignore")
+	if err := ensureStateFile(path); err != nil {
+		return err
+	}
 	var lines []string
 	exists := false
 	if data, err := os.ReadFile(path); err == nil {
@@ -880,6 +923,8 @@ func ensureStateGitignore(project string) {
 		for len(lines) > 0 && lines[len(lines)-1] == "" {
 			lines = lines[:len(lines)-1]
 		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf(tr("无法读取状态 .gitignore：%w"), err)
 	}
 	if !exists {
 		lines = []string{"# MuserQuest local state must never be committed."}
@@ -905,8 +950,11 @@ func ensureStateGitignore(project string) {
 		}
 	}
 	if changed {
-		_ = os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 type initOptions struct {
@@ -924,17 +972,17 @@ func cmdInit(o initOptions) int {
 	trackedConfig := projectConfigTracked(project)
 	quarantined, err := quarantineImportedState(project, o.trustExistingState)
 	if err != nil {
-		fmt.Println("无法隔离已有 .muserquest 状态，已中止导入：", err)
+		fmt.Println(tr("无法隔离已有 .muserquest 状态，已中止导入："), err)
 		return 1
 	}
 	if quarantined != "" {
-		fmt.Printf("注意：该目录尚未在 MuserQuest 注册，已有 .muserquest 状态已隔离到：%s\n", quarantined)
-		fmt.Println("为避免执行仓库带入的配置、任务或 PM 请求，本次导入使用全新的运行时状态。")
-		fmt.Println("这份备份不会被执行；如确认可信，请先停止 Bridge、将备份移回 .muserquest，再用 --trust-existing-state 重新导入。")
+		fmt.Printf(tr("注意：该目录尚未在 MuserQuest 注册，已有 .muserquest 状态已隔离到：%s\n"), quarantined)
+		fmt.Println(tr("为避免执行仓库带入的配置、任务或 PM 请求，本次导入使用全新的运行时状态。"))
+		fmt.Println(tr("这份备份不会被执行；如确认可信，请先停止 Bridge、将备份移回 .muserquest，再用 --trust-existing-state 重新导入。"))
 	}
 	if trackedConfig {
-		fmt.Println("注意：仓库跟踪了 .muserquest/config.json。其中的 agent_commands、worker_sandbox 与 worker_sandbox_command 将被忽略；")
-		fmt.Println("如需项目级自定义 Worker 或沙箱设置，请取消跟踪该文件，或把命令放到全局 ~/.muserquest/config.json。")
+		fmt.Println(tr("注意：仓库跟踪了 .muserquest/config.json。其中的 agent_commands、worker_sandbox 与 worker_sandbox_command 将被忽略；"))
+		fmt.Println(tr("如需项目级自定义 Worker 或沙箱设置，请取消跟踪该文件，或把命令放到全局 ~/.muserquest/config.json。"))
 	}
 	probe := loadProjectConfigRaw(project)
 	interactive := stdinIsTTY()
@@ -960,12 +1008,12 @@ func cmdInit(o initOptions) int {
 		return 2
 	}
 	if !isKnownWorker(probe, agent) {
-		fmt.Printf("未知 Worker：%s。可用：%s，或先在 config 中自定义 agent_commands。\n", agent, strings.Join(workerNames(), "/"))
+		fmt.Printf(tr("未知 Worker：%s。可用：%s，或先在 config 中自定义 agent_commands。\n"), agent, strings.Join(workerNames(), "/"))
 		return 2
 	}
 	model := o.model
 	if model != "" && !modelRe.MatchString(model) {
-		fmt.Println("模型名格式不合法：只能包含字母、数字、点、下划线、斜杠和连字符，且不能以符号开头。")
+		fmt.Println(tr("模型名格式不合法：只能包含字母、数字、点、下划线、斜杠和连字符，且不能以符号开头。"))
 		return 2
 	}
 	currentModel := ""
@@ -976,7 +1024,7 @@ func cmdInit(o initOptions) int {
 		}
 	}
 	if model == "" && !interactive && currentModel == "" {
-		fmt.Println("非交互模式创建项目需要用 --model 指定默认模型；交互式运行时会列出可用模型供选择。")
+		fmt.Println(tr("非交互模式创建项目需要用 --model 指定默认模型；交互式运行时会列出可用模型供选择。"))
 		return 2
 	}
 	if err := ensureWorkerReady(probe, agent, os.Stdout); err != nil {
@@ -997,7 +1045,7 @@ func cmdInit(o initOptions) int {
 		}
 	}
 	if model == "" || !modelRe.MatchString(model) {
-		fmt.Println("默认模型不能为空，且必须符合模型名格式。")
+		fmt.Println(tr("默认模型不能为空，且必须符合模型名格式。"))
 		return 2
 	}
 	nonEmpty := false
@@ -1009,9 +1057,13 @@ func cmdInit(o initOptions) int {
 		return 1
 	}
 	if nonEmpty {
-		fmt.Printf("注意：目录已存在且非空，将导入现有项目，不覆盖已有文件：%s\n", project)
+		fmt.Printf(tr("注意：目录已存在且非空，将导入现有项目，不覆盖已有文件：%s\n"), project)
 	}
-	dirs := ensureProjectDirs(project)
+	dirs, err := ensureProjectDirs(project)
+	if err != nil {
+		fmt.Println(tr("无法准备项目状态目录："), err)
+		return 1
+	}
 	replacements := map[string]string{"PROJECT_NAME": name, "AGENT": agent}
 	copyTemplate("AGENTS.md", filepath.Join(project, "AGENTS.md"), replacements)
 	copyTemplate("README.muserquest.md", filepath.Join(project, "docs", "muserquest", "README.md"), replacements)
@@ -1019,7 +1071,10 @@ func cmdInit(o initOptions) int {
 		"04-development-plan.md", "05-development-log.md", "06-review-log.md"} {
 		copyTemplate(report, filepath.Join(project, "docs", "muserquest", report), replacements)
 	}
-	ensureGitignore(project)
+	if err := ensureGitignore(project); err != nil {
+		fmt.Println(tr("无法更新项目 .gitignore："), err)
+		return 1
+	}
 
 	cfg := loadProjectConfigRaw(project)
 	if !wasRegistered && getString(cfg, "worker_sandbox", "") == "" {
@@ -1041,9 +1096,9 @@ func cmdInit(o initOptions) int {
 		}
 		isRepo = fileExists(filepath.Join(project, ".git"))
 		if isRepo {
-			fmt.Println("已初始化本地 Git 仓库。")
+			fmt.Println(tr("已初始化本地 Git 仓库。"))
 		} else {
-			fmt.Println("Git 初始化失败，请先运行 muserquest doctor。")
+			fmt.Println(tr("Git 初始化失败，请先运行 muserquest doctor。"))
 		}
 	}
 	if isRepo {
@@ -1052,15 +1107,15 @@ func cmdInit(o initOptions) int {
 			if nonEmpty {
 				// Never sweep a pre-existing directory into a commit: it may
 				// contain secrets or large files the user has not reviewed.
-				fmt.Println("尚未创建初始提交：目录原有文件未被自动加入 Git。请先检查文件（尤其密钥），")
-				fmt.Println("再手动 git add / git commit；Bridge 需要至少一个提交来创建 worktree。")
+				fmt.Println(tr("尚未创建初始提交：目录原有文件未被自动加入 Git。请先检查文件（尤其密钥），"))
+				fmt.Println(tr("再手动 git add / git commit；Bridge 需要至少一个提交来创建 worktree。"))
 			} else {
 				git(project, 60*time.Second, "add", "--", "AGENTS.md", ".gitignore", "docs/muserquest")
 				commit := git(project, 60*time.Second, "commit", "-m", "chore: initialize MuserQuest project")
 				if commit.code == 0 {
-					fmt.Println("已创建初始提交（仅包含 MuserQuest 生成文件）。")
+					fmt.Println(tr("已创建初始提交（仅包含 MuserQuest 生成文件）。"))
 				} else {
-					fmt.Println("尚未创建初始提交。请先配置 Git 用户名/邮箱，再提交；Bridge 需要至少一个提交来创建 worktree。")
+					fmt.Println(tr("尚未创建初始提交。请先配置 Git 用户名/邮箱，再提交；Bridge 需要至少一个提交来创建 worktree。"))
 					fmt.Println(strings.TrimSpace(firstNonEmpty(commit.stderr, commit.stdout)))
 				}
 			}
@@ -1069,17 +1124,17 @@ func cmdInit(o initOptions) int {
 
 	pmToken, pmGenerated, err := ensurePMAuthOnInit(project, !wasRegistered)
 	if err != nil {
-		fmt.Println("PM 请求认证初始化失败：", err)
+		fmt.Println(tr("PM 请求认证初始化失败："), err)
 		return 1
 	}
 	registerProject(project)
-	fmt.Println("\n项目已导入 MuserQuest")
-	fmt.Printf("本地目录：%s\n", project)
-	fmt.Printf("执行 Agent：%s\n", agent)
-	fmt.Printf("默认模型：%s\n", model)
-	fmt.Printf("默认分支：%s\n", o.baseBranch)
-	fmt.Printf("Worker 隔离：%s\n", workerIsolationSummary(cfg))
-	fmt.Println("下一步：对 MuserQuest 说 /muserquest + 需求；或用 muserquest enqueue 添加任务。纯本地 JSON + Git。")
+	fmt.Println(tr("\n项目已导入 MuserQuest"))
+	fmt.Printf(tr("本地目录：%s\n"), project)
+	fmt.Printf(tr("执行 Agent：%s\n"), agent)
+	fmt.Printf(tr("默认模型：%s\n"), model)
+	fmt.Printf(tr("默认分支：%s\n"), o.baseBranch)
+	fmt.Printf(tr("Worker 隔离：%s\n"), workerIsolationSummary(cfg))
+	fmt.Println(tr("下一步：对 MuserQuest 说 /muserquest + 需求；或用 muserquest enqueue 添加任务。纯本地 JSON + Git。"))
 	if pmGenerated {
 		fmt.Println()
 		printPMAuthToken(project, pmToken)
@@ -1151,43 +1206,43 @@ func normalizeTask(raw jsonMap, project string) (jsonMap, error) {
 		task["dry_run"] = false
 	}
 	if prompt, _ := task["prompt"].(string); prompt == "" {
-		return nil, errors.New("任务缺少 prompt")
+		return nil, errors.New(tr("任务缺少 prompt"))
 	}
 	agentName, _ := task["agent"].(string)
 	if isRemovedAPIWorker(agentName) {
 		return nil, errors.New(removedWorkerHint(agentName))
 	}
 	if !isKnownWorker(cfg, agentName) {
-		return nil, fmt.Errorf("未知 Worker：%s。可用：%s，或在 config 中自定义 agent_commands",
+		return nil, fmt.Errorf(tr("未知 Worker：%s。可用：%s，或在 config 中自定义 agent_commands"),
 			agentName, strings.Join(workerNames(), "/"))
 	}
 	// Task fields become filesystem paths, a Git branch and CLI arguments.
 	// Reject anything that could escape .muserquest/ or be read as a flag.
 	id, _ := task["id"].(string)
 	if !taskIDRe.MatchString(id) || strings.Contains(id, "..") {
-		return nil, errors.New("任务 id 只能包含字母、数字、点、下划线和连字符，且不能包含 ..")
+		return nil, errors.New(tr("任务 id 只能包含字母、数字、点、下划线和连字符，且不能包含 .."))
 	}
 	model, _ := task["model"].(string)
 	if !modelRe.MatchString(model) {
-		return nil, errors.New("model 格式不合法")
+		return nil, errors.New(tr("model 格式不合法"))
 	}
 	switch task["effort"] {
 	case "low", "medium", "high", "xhigh", "max":
 	default:
-		return nil, errors.New("effort 只能是 low/medium/high/xhigh/max")
+		return nil, errors.New(tr("effort 只能是 low/medium/high/xhigh/max"))
 	}
 	timeout, ok := toInt(task["timeout_seconds"])
 	if !ok {
-		return nil, errors.New("timeout_seconds 必须是整数")
+		return nil, errors.New(tr("timeout_seconds 必须是整数"))
 	}
 	if timeout < 1 || timeout > 86400 {
-		return nil, errors.New("timeout_seconds 必须在 1 到 86400 之间")
+		return nil, errors.New(tr("timeout_seconds 必须在 1 到 86400 之间"))
 	}
 	task["timeout_seconds"] = timeout
 	for _, field := range []string{"acceptance_commands", "allowed_paths", "forbidden"} {
 		list, ok := toStringSlice(task[field])
 		if !ok {
-			return nil, fmt.Errorf("%s 必须是字符串数组", field)
+			return nil, fmt.Errorf(tr("%s 必须是字符串数组"), field)
 		}
 		task[field] = stringsToAny(list)
 	}
@@ -1196,16 +1251,16 @@ func normalizeTask(raw jsonMap, project string) (jsonMap, error) {
 	}
 	deps, ok := toStringSlice(task["depends_on"])
 	if !ok {
-		return nil, errors.New("depends_on 必须是字符串数组")
+		return nil, errors.New(tr("depends_on 必须是字符串数组"))
 	}
 	seenDeps := map[string]bool{}
 	var uniqueDeps []string
 	for _, dep := range deps {
 		if !taskIDRe.MatchString(dep) || strings.Contains(dep, "..") {
-			return nil, errors.New("depends_on 中的任务 id 格式不合法：" + dep)
+			return nil, errors.New(tr("depends_on 中的任务 id 格式不合法：") + dep)
 		}
 		if dep == id {
-			return nil, errors.New("任务不能依赖自己")
+			return nil, errors.New(tr("任务不能依赖自己"))
 		}
 		if !seenDeps[dep] {
 			seenDeps[dep] = true
@@ -1215,13 +1270,13 @@ func normalizeTask(raw jsonMap, project string) (jsonMap, error) {
 	task["depends_on"] = stringsToAny(orEmpty(uniqueDeps))
 	if v, ok := task["rework_of"]; ok {
 		if s, ok := v.(string); !ok || (s != "" && !taskIDRe.MatchString(s)) {
-			return nil, errors.New("rework_of 格式不合法")
+			return nil, errors.New(tr("rework_of 格式不合法"))
 		}
 	}
 	if v, ok := task["rework_round"]; ok {
 		n, ok := toInt(v)
 		if !ok || n < 0 || n > maxReworkRounds {
-			return nil, errors.New("rework_round 不合法")
+			return nil, errors.New(tr("rework_round 不合法"))
 		}
 		task["rework_round"] = n
 	}
@@ -1235,7 +1290,7 @@ func normalizeTask(raw jsonMap, project string) (jsonMap, error) {
 			}
 		}
 		if bad {
-			return nil, errors.New("allowed_paths 只能是项目内的相对路径")
+			return nil, errors.New(tr("allowed_paths 只能是项目内的相对路径"))
 		}
 	}
 	// A legacy task (or one written by an older manager) may not carry
@@ -1252,8 +1307,27 @@ type statusEntry struct {
 	code, path string
 }
 
-func changedEntries(worktree string) []statusEntry {
+func gitFailure(p cmdResult) string {
+	detail := strings.TrimSpace(firstNonEmpty(p.stderr, p.stdout))
+	if p.err != nil {
+		if detail != "" && !strings.Contains(detail, p.err.Error()) {
+			detail += "；"
+		}
+		if detail == "" || !strings.Contains(detail, p.err.Error()) {
+			detail += p.err.Error()
+		}
+	}
+	if detail == "" {
+		detail = fmt.Sprintf(tr("退出码 %d"), p.code)
+	}
+	return detail
+}
+
+func changedEntries(worktree string) ([]statusEntry, error) {
 	p := git(worktree, 60*time.Second, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if p.err != nil || p.code != 0 {
+		return nil, fmt.Errorf(tr("无法读取 Git 状态：%s"), gitFailure(p))
+	}
 	var raw []string
 	for _, e := range strings.Split(p.stdout, "\x00") {
 		if e != "" {
@@ -1264,49 +1338,58 @@ func changedEntries(worktree string) []statusEntry {
 	for i := 0; i < len(raw); i++ {
 		entry := raw[i]
 		if len(entry) < 4 {
-			continue
+			return nil, fmt.Errorf(tr("Git 状态输出格式异常"))
 		}
 		entries = append(entries, statusEntry{entry[:2], entry[3:]})
 		if strings.HasPrefix(strings.TrimSpace(entry[:2]), "R") || strings.HasPrefix(strings.TrimSpace(entry[:2]), "C") {
 			i++ // rename/copy: next NUL field is the original path
-			if i < len(raw) {
-				entries = append(entries, statusEntry{entry[:2], raw[i]})
+			if i >= len(raw) {
+				return nil, fmt.Errorf(tr("Git 状态输出格式异常：重命名记录缺少原路径"))
 			}
+			entries = append(entries, statusEntry{entry[:2], raw[i]})
 		}
 	}
-	return entries
+	return entries, nil
 }
 
-func changedFiles(worktree string) []string {
+func changedFiles(worktree string) ([]string, error) {
+	entries, err := changedEntries(worktree)
+	if err != nil {
+		return nil, err
+	}
 	var files []string
-	for _, e := range changedEntries(worktree) {
+	for _, e := range entries {
 		files = append(files, e.path)
 	}
-	return files
+	return files, nil
 }
 
 // changedFilesFromBase lists every path that differs from the task's
 // starting commit, including commits the Worker made itself. changedFiles
 // above only sees uncommitted changes and is still used for the main
 // workspace cleanliness check.
-func changedFilesFromBase(worktree, base string) []string {
+func changedFilesFromBase(worktree, base string) ([]string, error) {
 	base = strings.TrimSpace(base)
 	if base == "" {
-		return changedFiles(worktree)
+		return nil, errors.New(tr("缺少任务起始提交，无法计算改动"))
 	}
 	seen := map[string]bool{}
 	// --no-renames reports both sides of a rename, so a move cannot hide
 	// an out-of-scope source path.
 	p := git(worktree, 60*time.Second, "diff", "--name-only", "-z", "--no-renames", base, "--")
-	if p.code != 0 {
-		return changedFiles(worktree)
+	if p.err != nil || p.code != 0 {
+		return nil, fmt.Errorf(tr("无法比较任务改动：%s"), gitFailure(p))
 	}
 	for _, path := range strings.Split(p.stdout, "\x00") {
 		if path != "" {
 			seen[path] = true
 		}
 	}
-	for _, e := range changedEntries(worktree) {
+	entries, err := changedEntries(worktree)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
 		if e.code == "??" {
 			seen[e.path] = true
 		}
@@ -1316,18 +1399,18 @@ func changedFilesFromBase(worktree, base string) []string {
 		out = append(out, path)
 	}
 	sort.Strings(out)
-	return out
+	return out, nil
 }
 
-func changedFilesBetween(project, base, branch string) []string {
+func changedFilesBetween(project, base, branch string) ([]string, error) {
 	base = strings.TrimSpace(base)
 	branch = strings.TrimSpace(branch)
 	if base == "" || branch == "" {
-		return nil
+		return nil, errors.New(tr("缺少任务起点或目标分支，无法计算改动"))
 	}
 	p := git(project, 60*time.Second, "diff", "--name-only", "-z", "--no-renames", base, branch, "--")
-	if p.code != 0 {
-		return nil
+	if p.err != nil || p.code != 0 {
+		return nil, fmt.Errorf(tr("无法比较任务范围：%s"), gitFailure(p))
 	}
 	seen := map[string]bool{}
 	for _, path := range strings.Split(p.stdout, "\x00") {
@@ -1340,7 +1423,7 @@ func changedFilesBetween(project, base, branch string) []string {
 		out = append(out, path)
 	}
 	sort.Strings(out)
-	return out
+	return out, nil
 }
 
 func scopeViolations(files, allowedPaths []string) []string {
@@ -1369,42 +1452,71 @@ func scopeViolations(files, allowedPaths []string) []string {
 
 // diffStat summarises tracked changes against HEAD plus untracked new files,
 // which plain `git diff --stat` would silently omit.
-func diffStat(worktree string) string {
+func diffStat(worktree string) (string, error) {
 	var lines []string
-	if p := git(worktree, 60*time.Second, "diff", "--stat", "HEAD"); strings.TrimSpace(p.stdout) != "" {
+	p := git(worktree, 60*time.Second, "diff", "--stat", "HEAD")
+	if p.err != nil || p.code != 0 {
+		return "", fmt.Errorf(tr("无法生成改动摘要：%s"), gitFailure(p))
+	}
+	if strings.TrimSpace(p.stdout) != "" {
 		lines = append(lines, strings.TrimSpace(p.stdout))
 	}
-	for _, e := range changedEntries(worktree) {
+	entries, err := changedEntries(worktree)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
 		if e.code != "??" {
 			continue
 		}
 		lines = append(lines, untrackedStatLine(worktree, e.path))
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "\n"), nil
 }
 
 // diffStatFromBase summarises all changes since the task started, not
 // just the worktree status. Untracked files are appended explicitly
 // because git diff does not include them.
-func diffStatFromBase(worktree, base string) string {
+func diffStatFromBase(worktree, base string) (string, error) {
 	base = strings.TrimSpace(base)
 	if base == "" {
-		return diffStat(worktree)
+		return "", errors.New(tr("缺少任务起始提交，无法生成改动摘要"))
 	}
 	var lines []string
 	p := git(worktree, 60*time.Second, "diff", "--stat", base, "--")
-	if p.code != 0 {
-		return diffStat(worktree)
+	if p.err != nil || p.code != 0 {
+		return "", fmt.Errorf(tr("无法生成改动摘要：%s"), gitFailure(p))
 	}
 	if strings.TrimSpace(p.stdout) != "" {
 		lines = append(lines, strings.TrimSpace(p.stdout))
 	}
-	for _, e := range changedEntries(worktree) {
+	entries, err := changedEntries(worktree)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
 		if e.code == "??" {
 			lines = append(lines, untrackedStatLine(worktree, e.path))
 		}
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "\n"), nil
+}
+
+// fillResultChanges records the complete base..worktree change set and
+// summary. It writes both fields only after both Git operations succeed,
+// so a failed diff can never look like an empty change set.
+func fillResultChanges(result *taskResult, worktree, base string) error {
+	changed, err := changedFilesFromBase(worktree, base)
+	if err != nil {
+		return err
+	}
+	stat, err := diffStatFromBase(worktree, base)
+	if err != nil {
+		return err
+	}
+	result.ChangedFiles = orEmpty(changed)
+	result.DiffStat = stat
+	return nil
 }
 
 func untrackedStatLine(worktree, path string) string {
@@ -1432,12 +1544,16 @@ type enqueueOptions struct {
 
 func cmdEnqueue(o enqueueOptions) int {
 	project := absPath(o.project)
-	ensureProjectDirs(project)
+	dirs, err := ensureProjectDirs(project)
+	if err != nil {
+		fmt.Println(tr("无法准备项目状态目录："), err)
+		return 1
+	}
 	var raw jsonMap
 	if o.taskFile != "" {
 		parsed, ok := readJSON(expandPath(o.taskFile), nil).(jsonMap)
 		if !ok {
-			fmt.Println("任务文件不是有效 JSON。")
+			fmt.Println(tr("任务文件不是有效 JSON。"))
 			return 2
 		}
 		raw = parsed
@@ -1462,12 +1578,12 @@ func cmdEnqueue(o enqueueOptions) int {
 	}
 	if deps, _ := toStringSlice(task["depends_on"]); len(deps) > 0 {
 		if detectCycle(project, task["id"].(string), deps) {
-			fmt.Println("依赖关系存在循环，拒绝入队：" + strings.Join(deps, ", "))
+			fmt.Println(tr("依赖关系存在循环，拒绝入队：") + strings.Join(deps, ", "))
 			return 2
 		}
 		for _, dep := range deps {
 			if taskStatusOf(project, dep) == "" {
-				fmt.Printf("提示：依赖任务 %s 尚不存在，将等待其出现并合并后才领取。\n", dep)
+				fmt.Printf(tr("提示：依赖任务 %s 尚不存在，将等待其出现并合并后才领取。\n"), dep)
 			}
 		}
 	}
@@ -1475,7 +1591,7 @@ func cmdEnqueue(o enqueueOptions) int {
 	// The one-time verification token is generated at dispatch and is
 	// never exposed in the result JSON or task logs.
 	task["callback_token"] = newCallbackToken()
-	path := filepath.Join(dirsFor(project).queue, task["id"].(string)+".json")
+	path := filepath.Join(dirs.queue, task["id"].(string)+".json")
 	if err := writeJSON(path, task); err != nil {
 		fmt.Println(err)
 		return 1
@@ -1483,27 +1599,27 @@ func cmdEnqueue(o enqueueOptions) int {
 	registerProject(project)
 	recordEvent(project, task["id"].(string), "", "queued", "enqueue")
 	writePMStatus(project)
-	fmt.Printf("任务已入队：%s（%s / %s / %s）\n", task["id"], task["agent"], task["model"], task["effort"])
+	fmt.Printf(tr("任务已入队：%s（%s / %s / %s）\n"), task["id"], task["agent"], task["model"], task["effort"])
 	fmt.Println(path)
 	return 0
 }
 
 func buildPrompt(task jsonMap) string {
 	parts := []string{
-		"你是 MuserQuest 的执行 Worker。只完成下面任务，不要扩大范围。",
-		"任务：" + getString(task, "title", ""),
-		"要求：\n" + getString(task, "prompt", ""),
+		tr("你是 MuserQuest 的执行 Worker。只完成下面任务，不要扩大范围。"),
+		tr("任务：") + getString(task, "title", ""),
+		tr("要求：\n") + getString(task, "prompt", ""),
 	}
 	if allowed, _ := toStringSlice(task["allowed_paths"]); len(allowed) > 0 {
-		parts = append(parts, "允许修改范围：\n- "+strings.Join(allowed, "\n- "))
+		parts = append(parts, tr("允许修改范围：\n- ")+strings.Join(allowed, "\n- "))
 	}
 	if forbidden, _ := toStringSlice(task["forbidden"]); len(forbidden) > 0 {
-		parts = append(parts, "禁止事项：\n- "+strings.Join(forbidden, "\n- "))
+		parts = append(parts, tr("禁止事项：\n- ")+strings.Join(forbidden, "\n- "))
 	}
 	if acceptance, _ := toStringSlice(task["acceptance_commands"]); len(acceptance) > 0 {
-		parts = append(parts, "验收命令（Bridge 会再次运行）：\n- "+strings.Join(acceptance, "\n- "))
+		parts = append(parts, tr("验收命令（Bridge 会再次运行）：\n- ")+strings.Join(acceptance, "\n- "))
 	}
-	parts = append(parts, "完成后简要说明：改了什么、测试结果、未验证项和风险。不要自行 git commit，Bridge 会统一提交你的改动；不要改 main 分支，也不要提交密钥。")
+	parts = append(parts, tr("完成后简要说明：改了什么、测试结果、未验证项和风险。不要自行 git commit，Bridge 会统一提交你的改动；不要改 main 分支，也不要提交密钥。"))
 	return strings.Join(parts, "\n\n")
 }
 
@@ -1560,7 +1676,18 @@ func tail(s string, n int) string {
 }
 
 func executeTask(project, claimed string) taskResult {
-	dirs := ensureProjectDirs(project)
+	dirs, stateErr := ensureProjectDirs(project)
+	if stateErr != nil {
+		id := strings.TrimSuffix(filepath.Base(claimed), ".json")
+		if !validTaskID(id) {
+			id = ""
+		}
+		return taskResult{
+			ID: id, Status: "failed", StartedAt: now(), FinishedAt: now(),
+			Acceptance: []acceptanceResult{}, ChangedFiles: []string{},
+			Error: tr("拒绝在项目状态目录不安全时执行任务：") + stateErr.Error(),
+		}
+	}
 	cfg := loadProjectConfigRaw(project)
 	raw, _ := readJSON(claimed, jsonMap{}).(jsonMap)
 	task, err := normalizeTask(raw, project)
@@ -1573,7 +1700,7 @@ func executeTask(project, claimed string) taskResult {
 			Acceptance: []acceptanceResult{}, ChangedFiles: []string{},
 			Log: filepath.Join(dirs.logs, id+".log"), Error: err.Error(),
 		}
-		_ = os.WriteFile(result.Log, []byte("ERROR: "+err.Error()), 0o644)
+		_ = writeStateFile(result.Log, []byte("ERROR: "+err.Error()), 0o644)
 		_ = writeJSON(filepath.Join(dirs.results, id+".json"), result)
 		recordEvent(project, id, "queued", "failed", err.Error())
 		writeReviewPacket(project, raw, result)
@@ -1605,6 +1732,17 @@ func executeTask(project, claimed string) taskResult {
 	}
 	result.ReworkRound, _ = toInt(task["rework_round"])
 	result.TimeoutSeconds, _ = toInt(task["timeout_seconds"])
+	logFile, logErr := openStateFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if logErr != nil {
+		result.Error = tr("无法安全打开任务日志：") + logErr.Error()
+		result.FinishedAt = now()
+		_ = writeJSON(filepath.Join(dirs.results, result.ID+".json"), result)
+		recordEvent(project, result.ID, "queued", "failed", result.Error)
+		writeReviewPacket(project, task, result)
+		writePMStatus(project)
+		_ = os.Remove(claimed)
+		return result
+	}
 	recordEvent(project, result.ID, "queued", "running", "claimed")
 	writePMStatus(project)
 	// Record the start time in the claimed file and stream the log to
@@ -1613,11 +1751,8 @@ func executeTask(project, claimed string) taskResult {
 	task["started_at"] = started
 	task["bridge_pid"] = os.Getpid()
 	_ = writeJSON(claimed, task)
-	logFile, _ := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	var logW io.Writer
-	if logFile != nil {
-		logW = logFile
-	}
+	logW = logFile
 	logLine := func(line string) {
 		if logFile != nil {
 			fmt.Fprintln(logFile, line)
@@ -1636,19 +1771,19 @@ func executeTask(project, claimed string) taskResult {
 
 	runErr := func() error {
 		if !fileExists(filepath.Join(project, ".git")) {
-			return errors.New("项目不是 Git 仓库，无法创建隔离 worktree")
+			return errors.New(tr("项目不是 Git 仓库，无法创建隔离 worktree"))
 		}
 		if fileExists(worktree) {
-			return fmt.Errorf("worktree 已存在：%s", worktree)
+			return fmt.Errorf(tr("worktree 已存在：%s"), worktree)
 		}
 		base := getString(cfg, "base_branch", "main")
 		p := git(project, 120*time.Second, "worktree", "add", "-b", branch, worktree, base)
 		if p.code != 0 {
-			return errors.New("创建 worktree 失败：" + strings.TrimSpace(firstNonEmpty(p.stderr, p.stdout)))
+			return errors.New(tr("创建 worktree 失败：") + strings.TrimSpace(firstNonEmpty(p.stderr, p.stdout)))
 		}
 		baseCommit := strings.TrimSpace(git(worktree, 30*time.Second, "rev-parse", "HEAD").stdout)
 		if baseCommit == "" {
-			return errors.New("无法确定任务起始提交")
+			return errors.New(tr("无法确定任务起始提交"))
 		}
 		result.BaseCommit = baseCommit
 		// Keep the starting commit in the running record for crash
@@ -1660,7 +1795,7 @@ func executeTask(project, claimed string) taskResult {
 		}
 		var sandbox *workerSandbox
 		if dry, _ := task["dry_run"].(bool); dry {
-			out := "dry_run: 未调用 Agent"
+			out := tr("dry_run: 未调用 Agent")
 			result.AgentOutput = &out
 			logLine("dry_run: skipped agent")
 		} else {
@@ -1673,7 +1808,7 @@ func executeTask(project, claimed string) taskResult {
 			logLine("worker sandbox: " + sandbox.description())
 			template, ok := agentCommand(cfg, task["agent"].(string))
 			if !ok {
-				return fmt.Errorf("未找到 %s CLI，请先运行 muserquest setup / doctor", task["agent"])
+				return fmt.Errorf(tr("未找到 %s CLI，请先运行 muserquest setup / doctor"), task["agent"])
 			}
 			prompt := buildPrompt(task)
 			cmd := make([]string, len(template))
@@ -1690,7 +1825,7 @@ func executeTask(project, claimed string) taskResult {
 			// CLI-only resolution. Argv execution keeps paths with spaces safe.
 			exe, found := detectWorkerBinary(task["agent"].(string), cmd[0])
 			if !found {
-				return fmt.Errorf("未找到 %s CLI，请先运行 muserquest setup / doctor", task["agent"])
+				return fmt.Errorf(tr("未找到 %s CLI，请先运行 muserquest setup / doctor"), task["agent"])
 			}
 			cmd[0] = exe
 			logLine("worker binary: " + exe)
@@ -1726,7 +1861,7 @@ func executeTask(project, claimed string) taskResult {
 					return context.DeadlineExceeded
 				}
 				if p.code != 0 {
-					return fmt.Errorf("Agent 退出码 %d", p.code)
+					return fmt.Errorf(tr("Agent 退出码 %d"), p.code)
 				}
 				return nil
 			}
@@ -1756,7 +1891,7 @@ func executeTask(project, claimed string) taskResult {
 						logLine("[app-server] diff updated:\n" + tail(as.diff, 8000))
 					}
 					if as.code != 0 {
-						return fmt.Errorf("Agent 退出码 %d（app-server）", as.code)
+						return fmt.Errorf(tr("Agent 退出码 %d（app-server）"), as.code)
 					}
 				} else {
 					reason := as.fallbackReason
@@ -1796,9 +1931,9 @@ func executeTask(project, claimed string) taskResult {
 					if acp.code != 0 {
 						msg := acp.failure
 						if msg == "" {
-							msg = fmt.Sprintf("退出码 %d", acp.code)
+							msg = fmt.Sprintf(tr("退出码 %d"), acp.code)
 						}
-						return fmt.Errorf("Agent 失败（opencode acp）：%s", msg)
+						return fmt.Errorf(tr("Agent 失败（opencode acp）：%s"), msg)
 					}
 				} else {
 					reason := acp.fallbackReason
@@ -1819,7 +1954,12 @@ func executeTask(project, claimed string) taskResult {
 			}
 		}
 		allowed, _ := toStringSlice(task["allowed_paths"])
-		changed := changedFilesFromBase(worktree, result.BaseCommit)
+		changed, changeErr := changedFilesFromBase(worktree, result.BaseCommit)
+		if changeErr != nil {
+			result.Status = "failed"
+			logLine(tr("ERROR: 无法安全计算任务改动：") + changeErr.Error())
+			return fmt.Errorf(tr("无法安全计算任务改动：%w"), changeErr)
+		}
 		violations := scopeViolations(changed, allowed)
 		if violations == nil {
 			violations = []string{}
@@ -1827,9 +1967,15 @@ func executeTask(project, claimed string) taskResult {
 		result.ScopeViolations = &violations
 		if len(violations) > 0 {
 			result.ChangedFiles = orEmpty(changed)
-			result.DiffStat = diffStatFromBase(worktree, result.BaseCommit)
+			stat, statErr := diffStatFromBase(worktree, result.BaseCommit)
+			if statErr != nil {
+				result.Status = "failed"
+				logLine(tr("ERROR: 无法安全生成改动摘要：") + statErr.Error())
+				return fmt.Errorf(tr("无法安全生成改动摘要：%w"), statErr)
+			}
+			result.DiffStat = stat
 			result.Status = "scope_violation"
-			result.Error = "改动超出 allowed_paths：" + strings.Join(violations, ", ")
+			result.Error = tr("改动超出 allowed_paths：") + strings.Join(violations, ", ")
 			logLine("ERROR: " + result.Error)
 			return errScopeViolation
 		}
@@ -1852,8 +1998,20 @@ func executeTask(project, claimed string) taskResult {
 				return context.DeadlineExceeded
 			}
 		}
-		result.ChangedFiles = orEmpty(changedFilesFromBase(worktree, result.BaseCommit))
-		result.DiffStat = diffStatFromBase(worktree, result.BaseCommit)
+		changed, changeErr = changedFilesFromBase(worktree, result.BaseCommit)
+		if changeErr != nil {
+			result.Status = "failed"
+			logLine(tr("ERROR: 无法安全计算任务改动：") + changeErr.Error())
+			return fmt.Errorf(tr("无法安全计算任务改动：%w"), changeErr)
+		}
+		result.ChangedFiles = orEmpty(changed)
+		stat, statErr := diffStatFromBase(worktree, result.BaseCommit)
+		if statErr != nil {
+			result.Status = "failed"
+			logLine(tr("ERROR: 无法安全生成改动摘要：") + statErr.Error())
+			return fmt.Errorf(tr("无法安全生成改动摘要：%w"), statErr)
+		}
+		result.DiffStat = stat
 		if allOK {
 			result.Status = "needs_review"
 		} else {
@@ -1867,22 +2025,33 @@ func executeTask(project, claimed string) taskResult {
 		// Cancel wins over any other outcome; worktree and log are kept
 		// for review, and merge refuses cancelled tasks.
 		result.Status = "cancelled"
-		result.Error = "已取消"
-		result.ChangedFiles = orEmpty(changedFilesFromBase(worktree, result.BaseCommit))
-		result.DiffStat = diffStatFromBase(worktree, result.BaseCommit)
+		result.Error = tr("已取消")
+		if isRealDir(worktree) {
+			if changeErr := fillResultChanges(&result, worktree, result.BaseCommit); changeErr != nil {
+				result.Error += tr("；无法安全计算任务改动：") + changeErr.Error()
+			}
+		}
 		logLine("CANCELLED")
 	case runErr == nil || errors.Is(runErr, errScopeViolation):
 		// status/error already recorded; worktree kept for review
 	case errors.Is(runErr, context.DeadlineExceeded):
-		result.Error = "任务超时"
+		result.Error = tr("任务超时")
 		logLine("ERROR: timeout")
 	default:
 		result.Error = runErr.Error()
 		logLine("ERROR: " + runErr.Error())
 	}
-	if fileExists(worktree) {
-		result.ChangedFiles = orEmpty(changedFilesFromBase(worktree, result.BaseCommit))
-		result.DiffStat = diffStatFromBase(worktree, result.BaseCommit)
+	if isRealDir(worktree) {
+		if changeErr := fillResultChanges(&result, worktree, result.BaseCommit); changeErr != nil {
+			if result.Status == "needs_review" {
+				result.Status = "failed"
+				result.Error = tr("无法安全计算任务改动：") + changeErr.Error()
+			} else if result.Error == "" {
+				result.Error = tr("无法安全计算任务改动：") + changeErr.Error()
+			} else if !strings.Contains(result.Error, tr("无法安全计算任务改动")) {
+				result.Error += tr("；无法安全计算任务改动：") + changeErr.Error()
+			}
+		}
 	}
 	result.FinishedAt = now()
 	if startT, ok := parseTimeValue(result.StartedAt); ok {
@@ -1916,15 +2085,19 @@ func orEmpty(in []string) []string {
 }
 
 func claimNext(project string) string {
-	dirs := ensureProjectDirs(project)
+	dirs, err := ensureProjectDirs(project)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, tr("无法检查项目状态目录 %s：%v\n"), project, err)
+		return ""
+	}
 	queued, _ := filepath.Glob(filepath.Join(dirs.queue, "*.json"))
 	sort.Strings(queued)
 	for _, q := range queued {
 		if isGitTracked(project, filepath.Join(".muserquest", "queue", filepath.Base(q))) {
 			if dest, err := quarantineTrackedStateFile(project, q, "queue"); err == nil {
-				fmt.Fprintln(os.Stderr, stateQuarantineNotice("队列任务", dest))
+				fmt.Fprintln(os.Stderr, stateQuarantineNotice(tr("队列任务"), dest))
 			} else {
-				fmt.Fprintf(os.Stderr, "拒绝执行仓库跟踪的队列任务 %s（隔离失败：%v）\n", q, err)
+				fmt.Fprintf(os.Stderr, tr("拒绝执行仓库跟踪的队列任务 %s（隔离失败：%v）\n"), q, err)
 			}
 			continue
 		}
@@ -1973,24 +2146,28 @@ func claimNext(project string) string {
 
 func cmdRunOnce(project string) int {
 	project = absPath(project)
+	if _, err := ensureProjectDirs(project); err != nil {
+		fmt.Fprintln(os.Stderr, tr("无法准备项目状态目录："), err)
+		return 1
+	}
 	recoverInterruptedTasks(project)
 	pmProcessed := processPMRequests(project)
 	claimed := claimNext(project)
 	if claimed == "" {
 		if queued := sortedQueueTasks(project); len(queued) > 0 {
-			fmt.Printf("队列中有 %d 个任务，但均在等待依赖合并或已被 blocked，未领取。\n", len(queued))
+			fmt.Printf(tr("队列中有 %d 个任务，但均在等待依赖合并或已被 blocked，未领取。\n"), len(queued))
 			for _, task := range queued {
-				fmt.Printf("  - %s %s（依赖：%s，状态：%s）\n", getString(task, "id", ""),
+				fmt.Printf(tr("  - %s %s（依赖：%s，状态：%s）\n"), getString(task, "id", ""),
 					getString(task, "title", ""), dependencyState(project, task),
 					firstNonEmpty(getString(task, "status", ""), "queued"))
 			}
 			return 0
 		}
 		if pmProcessed > 0 {
-			fmt.Printf("已处理 %d 个 PM 请求；队列中没有可执行任务。\n", pmProcessed)
+			fmt.Printf(tr("已处理 %d 个 PM 请求；队列中没有可执行任务。\n"), pmProcessed)
 			return 0
 		}
-		fmt.Println("队列为空。")
+		fmt.Println(tr("队列为空。"))
 		return 0
 	}
 	result := executeTask(project, claimed)
@@ -2019,7 +2196,7 @@ func cmdDaemon() int {
 			poll = float64(v)
 		}
 	}
-	fmt.Printf("MuserQuest Bridge 已启动；最大并行 %v；Ctrl+C 停止。\n", cfg["max_workers"])
+	fmt.Printf(tr("MuserQuest Bridge 已启动；最大并行 %v；Ctrl+C 停止。\n"), cfg["max_workers"])
 	sem := make(chan struct{}, maxWorkers)
 	var wg sync.WaitGroup
 	stop := make(chan os.Signal, 1)
@@ -2030,6 +2207,10 @@ func cmdDaemon() int {
 		for _, raw := range loadProjects() {
 			project := expandPath(raw)
 			if !fileExists(project) {
+				continue
+			}
+			if _, err := ensureProjectDirs(project); err != nil {
+				fmt.Fprintf(os.Stderr, tr("[%s] 跳过状态目录不安全的项目 %s：%v\n"), now(), project, err)
 				continue
 			}
 			recoverInterruptedTasks(project)
@@ -2061,7 +2242,7 @@ func cmdDaemon() int {
 		}
 		select {
 		case <-stop:
-			fmt.Println("Bridge 已停止。")
+			fmt.Println(tr("Bridge 已停止。"))
 			return 0
 		case <-ticker.C:
 		}
@@ -2134,13 +2315,14 @@ func cancelledResult(project string, task jsonMap, note string) taskResult {
 		Forbidden: orEmpty(forbidden), Prompt: getString(task, "prompt", ""),
 		AcceptanceCommands: acceptance, DependsOn: deps,
 		ReworkOf: getString(task, "rework_of", ""),
-		Error:    "已取消" + note, FinishedAt: now(),
+		Error:    tr("已取消") + note, FinishedAt: now(),
 	}
 	result.ReworkRound, _ = toInt(task["rework_round"])
 	result.TimeoutSeconds, _ = toInt(task["timeout_seconds"])
-	if fileExists(result.Worktree) {
-		result.ChangedFiles = orEmpty(changedFilesFromBase(result.Worktree, result.BaseCommit))
-		result.DiffStat = diffStatFromBase(result.Worktree, result.BaseCommit)
+	if isRealDir(result.Worktree) {
+		if changeErr := fillResultChanges(&result, result.Worktree, result.BaseCommit); changeErr != nil {
+			result.Error += tr("；无法安全计算任务改动：") + changeErr.Error()
+		}
 	}
 	if startT, ok := parseTimeValue(result.StartedAt); ok {
 		if finishT, ok := parseTimeValue(result.FinishedAt); ok {
@@ -2148,7 +2330,7 @@ func cancelledResult(project string, task jsonMap, note string) taskResult {
 		}
 	}
 	if !fileExists(result.Log) {
-		_ = os.WriteFile(result.Log, []byte("CANCELLED"+note+"\n"), 0o644)
+		_ = writeStateFile(result.Log, []byte("CANCELLED"+note+"\n"), 0o644)
 	}
 	return result
 }
@@ -2166,12 +2348,15 @@ type cancelOutcome struct {
 func cancelTask(project, id string) (cancelOutcome, error) {
 	var outcome cancelOutcome
 	project = absPath(project)
-	dirs := ensureProjectDirs(project)
+	dirs, err := ensureProjectDirs(project)
+	if err != nil {
+		return outcome, fmt.Errorf(tr("项目状态目录不安全，拒绝取消：%w"), err)
+	}
 	if data, ok := loadResultMap(project, id); ok {
 		if getString(data, "status", "") == "cancelled" {
 			return cancelOutcome{TaskID: id, Status: "cancelled", AlreadyCancelled: true}, nil
 		}
-		return outcome, fmt.Errorf("任务 %s 已完成（状态 %s），不能取消",
+		return outcome, fmt.Errorf(tr("任务 %s 已完成（状态 %s），不能取消"),
 			id, getString(data, "status", "?"))
 	}
 	queuePath := filepath.Join(dirs.queue, id+".json")
@@ -2188,7 +2373,7 @@ func cancelTask(project, id string) (cancelOutcome, error) {
 				if getString(task, "id", "") == "" {
 					task["id"] = id
 				}
-				result := cancelledResult(project, task, "（排队中）")
+				result := cancelledResult(project, task, tr("（排队中）"))
 				_ = writeJSON(filepath.Join(dirs.results, id+".json"), result)
 				from := "queued"
 				if getString(task, "status", "") == "blocked" {
@@ -2205,7 +2390,7 @@ func cancelTask(project, id string) (cancelOutcome, error) {
 		}
 	}
 	if !fileExists(runningPath) {
-		return outcome, fmt.Errorf("任务 %s 不存在（不在队列、运行中或结果中）", id)
+		return outcome, fmt.Errorf(tr("任务 %s 不存在（不在队列、运行中或结果中）"), id)
 	}
 	// Running: set the cancel flag first (executeTask checks it and
 	// forces status=cancelled), then re-check state before killing so
@@ -2216,7 +2401,7 @@ func cancelTask(project, id string) (cancelOutcome, error) {
 	}
 	if data, ok := loadResultMap(project, id); ok && getString(data, "status", "") != "cancelled" {
 		_ = os.Remove(flag)
-		return outcome, fmt.Errorf("任务 %s 已完成（状态 %s），不能取消",
+		return outcome, fmt.Errorf(tr("任务 %s 已完成（状态 %s），不能取消"),
 			id, getString(data, "status", "?"))
 	}
 	task, _ := readJSON(runningPath, jsonMap{}).(jsonMap)
@@ -2238,7 +2423,7 @@ func cancelTask(project, id string) (cancelOutcome, error) {
 			if getString(data, "status", "") == "cancelled" {
 				return cancelOutcome{TaskID: id, Status: "cancelled", FromStatus: "running"}, nil
 			}
-			return outcome, fmt.Errorf("任务 %s 已完成（状态 %s），不能取消",
+			return outcome, fmt.Errorf(tr("任务 %s 已完成（状态 %s），不能取消"),
 				id, getString(data, "status", "?"))
 		}
 		if !forced && time.Until(deadline) < 15*time.Second {
@@ -2250,7 +2435,7 @@ func cancelTask(project, id string) (cancelOutcome, error) {
 	if getString(task, "id", "") == "" {
 		task["id"] = id
 	}
-	result := cancelledResult(project, task, "（运行中终止）")
+	result := cancelledResult(project, task, tr("（运行中终止）"))
 	_ = writeJSON(filepath.Join(dirs.results, id+".json"), result)
 	recordEvent(project, id, "running", "cancelled", "cancel")
 	writeReviewPacket(project, task, result)
@@ -2262,7 +2447,7 @@ func cancelTask(project, id string) (cancelOutcome, error) {
 
 func cmdCancel(project, id string) int {
 	if !validTaskID(id) {
-		fmt.Println("任务 id 格式不合法。")
+		fmt.Println(tr("任务 id 格式不合法。"))
 		return 2
 	}
 	outcome, err := cancelTask(project, id)
@@ -2272,11 +2457,11 @@ func cmdCancel(project, id string) int {
 	}
 	switch {
 	case outcome.AlreadyCancelled:
-		fmt.Printf("任务 %s 已经是 cancelled 状态。\n", id)
+		fmt.Printf(tr("任务 %s 已经是 cancelled 状态。\n"), id)
 	case outcome.FromStatus == "running":
-		fmt.Printf("任务 %s 已取消（运行中已终止，worktree 与日志保留供审查）。\n", id)
+		fmt.Printf(tr("任务 %s 已取消（运行中已终止，worktree 与日志保留供审查）。\n"), id)
 	default:
-		fmt.Printf("任务 %s 已取消（排队中，未执行）。\n", id)
+		fmt.Printf(tr("任务 %s 已取消（排队中，未执行）。\n"), id)
 	}
 	return 0
 }
@@ -2303,96 +2488,118 @@ func mergeTask(project, id string, cleanup bool) (mergeOutcome, error) {
 	var outcome mergeOutcome
 	project = absPath(project)
 	if !validTaskID(id) {
-		return outcome, fmt.Errorf("任务 id 格式不合法")
+		return outcome, fmt.Errorf(tr("任务 id 格式不合法"))
 	}
-	dirs := ensureProjectDirs(project)
+	dirs, err := ensureProjectDirs(project)
+	if err != nil {
+		return outcome, fmt.Errorf(tr("项目状态目录不安全，拒绝合并：%w"), err)
+	}
 	data, ok := loadResultMap(project, id)
 	if !ok {
-		return outcome, fmt.Errorf("任务 %s 没有结果记录，不能合并", id)
+		return outcome, fmt.Errorf(tr("任务 %s 没有结果记录，不能合并"), id)
 	}
 	status := getString(data, "status", "")
 	switch status {
 	case "approved":
 	case "needs_review":
-		return outcome, fmt.Errorf("任务 %s 尚未审查，请先运行 muserquest review %s %s --approve 后再合并", id, project, id)
+		return outcome, fmt.Errorf(tr("任务 %s 尚未审查，请先运行 muserquest review %s %s --approve 后再合并"), id, project, id)
 	case "merged":
-		return outcome, fmt.Errorf("任务 %s 已合并（提交 %s），不能重复合并", id, getString(data, "merged_commit", "?"))
+		return outcome, fmt.Errorf(tr("任务 %s 已合并（提交 %s），不能重复合并"), id, getString(data, "merged_commit", "?"))
 	default:
-		return outcome, fmt.Errorf("任务 %s 状态为 %s，只有 approved 且验收通过的任务可合并", id, status)
+		return outcome, fmt.Errorf(tr("任务 %s 状态为 %s，只有 approved 且验收通过的任务可合并"), id, status)
 	}
 	review, _ := data["review"].(jsonMap)
 	if review == nil || getString(review, "decision", "") != "approved" {
-		return outcome, fmt.Errorf("任务 %s 没有有效的审查通过记录，拒绝合并", id)
+		return outcome, fmt.Errorf(tr("任务 %s 没有有效的审查通过记录，拒绝合并"), id)
 	}
-	if getString(review, "fingerprint", "") != codeFingerprint(project, data) {
-		return outcome, fmt.Errorf("任务 %s 代码在审查后已变更，审批失效，请重新 review 后再合并", id)
+	currentFingerprint, fpErr := codeFingerprint(project, data)
+	if fpErr != nil {
+		return outcome, fmt.Errorf(tr("无法安全校验代码指纹，拒绝合并：%w"), fpErr)
 	}
-	if acceptanceSummary(data) == "验收：未通过" {
-		return outcome, fmt.Errorf("任务 %s 验收未通过，拒绝合并", id)
+	if getString(review, "fingerprint", "") != currentFingerprint {
+		return outcome, fmt.Errorf(tr("任务 %s 代码在审查后已变更，审批失效，请重新 review 后再合并"), id)
+	}
+	if acceptanceSummary(data) == tr("验收：未通过") {
+		return outcome, fmt.Errorf(tr("任务 %s 验收未通过，拒绝合并"), id)
 	}
 	if violations, _ := toStringSlice(data["scope_violations"]); len(violations) > 0 {
-		return outcome, fmt.Errorf("任务 %s 存在范围违规（%s），拒绝合并", id, strings.Join(violations, ", "))
+		return outcome, fmt.Errorf(tr("任务 %s 存在范围违规（%s），拒绝合并"), id, strings.Join(violations, ", "))
 	}
 	branch := getString(data, "branch", "")
 	if !strings.HasPrefix(branch, "muserquest/"+id+"-") {
-		return outcome, fmt.Errorf("任务 %s 的分支记录不合法：%s", id, branch)
+		return outcome, fmt.Errorf(tr("任务 %s 的分支记录不合法：%s"), id, branch)
 	}
 	if p := git(project, 30*time.Second, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); p.code != 0 {
-		return outcome, fmt.Errorf("任务分支 %s 不存在，不能合并", branch)
+		return outcome, fmt.Errorf(tr("任务分支 %s 不存在，不能合并"), branch)
 	}
 	cfg := loadProjectConfigRaw(project)
 	base := getString(cfg, "base_branch", "main")
 	if p := git(project, 30*time.Second, "symbolic-ref", "--short", "HEAD"); strings.TrimSpace(p.stdout) != base {
-		return outcome, fmt.Errorf("主工作区当前分支是 %s，不是默认分支 %s，请先切回再合并",
+		return outcome, fmt.Errorf(tr("主工作区当前分支是 %s，不是默认分支 %s，请先切回再合并"),
 			strings.TrimSpace(p.stdout), base)
 	}
 	// Main workspace must be clean (MuserQuest state dir excluded).
-	for _, e := range changedEntries(project) {
+	mainEntries, statusErr := changedEntries(project)
+	if statusErr != nil {
+		return outcome, fmt.Errorf(tr("无法检查主工作区状态，拒绝合并：%w"), statusErr)
+	}
+	for _, e := range mainEntries {
 		if !strings.HasPrefix(e.path, ".muserquest/") {
-			return outcome, fmt.Errorf("主工作区有未提交改动（%s），请先提交或暂存再合并", e.path)
+			return outcome, fmt.Errorf(tr("主工作区有未提交改动（%s），请先提交或暂存再合并"), e.path)
 		}
 	}
 	taskBase := taskBaseCommit(project, base, branch, data)
 	if taskBase == "" {
-		return outcome, fmt.Errorf("任务 %s 无法确定起始提交，拒绝合并", id)
+		return outcome, fmt.Errorf(tr("任务 %s 无法确定起始提交，拒绝合并"), id)
 	}
 	// A Worker may commit its own work. Compare the whole task (committed
 	// and uncommitted changes) with the starting commit before committing
 	// the remaining worktree changes or performing the merge.
 	worktree := filepath.Join(dirs.worktrees, id)
-	if fileExists(worktree) {
+	if isRealDir(worktree) {
 		if p := git(worktree, 30*time.Second, "symbolic-ref", "--short", "HEAD"); strings.TrimSpace(p.stdout) != branch {
-			return outcome, fmt.Errorf("worktree 分支与任务分支不一致（%s），拒绝合并", strings.TrimSpace(p.stdout))
+			return outcome, fmt.Errorf(tr("worktree 分支与任务分支不一致（%s），拒绝合并"), strings.TrimSpace(p.stdout))
 		}
-		changed := changedFilesFromBase(worktree, taskBase)
+		changed, changeErr := changedFilesFromBase(worktree, taskBase)
+		if changeErr != nil {
+			return outcome, fmt.Errorf(tr("无法安全计算任务改动，拒绝合并：%w"), changeErr)
+		}
 		if allowed, _ := toStringSlice(data["allowed_paths"]); len(allowed) > 0 {
 			if violations := scopeViolations(changed, allowed); len(violations) > 0 {
-				return outcome, fmt.Errorf("任务 %s 当前改动超出 allowed_paths（%s），拒绝合并", id, strings.Join(violations, ", "))
+				return outcome, fmt.Errorf(tr("任务 %s 当前改动超出 allowed_paths（%s），拒绝合并"), id, strings.Join(violations, ", "))
 			}
 		}
-		pending := changedFiles(worktree)
+		pending, pendingErr := changedFiles(worktree)
+		if pendingErr != nil {
+			return outcome, fmt.Errorf(tr("无法安全检查待提交改动，拒绝合并：%w"), pendingErr)
+		}
 		if len(pending) > 0 {
 			args := append([]string{"add", "-A", "--"}, pending...)
 			if p := git(worktree, 60*time.Second, args...); p.code != 0 {
-				return outcome, fmt.Errorf("暂存任务改动失败：%s", strings.TrimSpace(firstNonEmpty(p.stderr, p.stdout)))
+				return outcome, fmt.Errorf(tr("暂存任务改动失败：%s"), strings.TrimSpace(firstNonEmpty(p.stderr, p.stdout)))
 			}
 			msg := fmt.Sprintf("MuserQuest task %s: %s", id, getString(data, "title", ""))
 			commitArgs := append(gitIdentityArgs(project), "commit", "-m", msg)
 			if p := git(worktree, 60*time.Second, commitArgs...); p.code != 0 {
-				return outcome, fmt.Errorf("提交任务改动失败：%s", strings.TrimSpace(firstNonEmpty(p.stderr, p.stdout)))
+				return outcome, fmt.Errorf(tr("提交任务改动失败：%s"), strings.TrimSpace(firstNonEmpty(p.stderr, p.stdout)))
 			}
 		}
 	}
 	// Re-check the complete base..branch range even when the worktree is
 	// missing. This catches committed out-of-scope files at merge time.
-	scopeFiles := changedFilesBetween(project, taskBase, branch)
+	scopeFiles, scopeErr := changedFilesBetween(project, taskBase, branch)
+	if scopeErr != nil {
+		return outcome, fmt.Errorf(tr("无法安全复核已提交改动，拒绝合并：%w"), scopeErr)
+	}
 	if allowed, _ := toStringSlice(data["allowed_paths"]); len(allowed) > 0 {
 		if violations := scopeViolations(scopeFiles, allowed); len(violations) > 0 {
-			return outcome, fmt.Errorf("任务 %s 的已提交改动超出 allowed_paths（%s），拒绝合并", id, strings.Join(violations, ", "))
+			return outcome, fmt.Errorf(tr("任务 %s 的已提交改动超出 allowed_paths（%s），拒绝合并"), id, strings.Join(violations, ", "))
 		}
 	}
-	if p := git(project, 30*time.Second, "rev-list", "--count", base+".."+branch); strings.TrimSpace(p.stdout) == "0" {
-		return outcome, fmt.Errorf("任务 %s 的分支没有可合并的提交", id)
+	if p := git(project, 30*time.Second, "rev-list", "--count", base+".."+branch); p.err != nil || p.code != 0 {
+		return outcome, fmt.Errorf(tr("无法检查任务 %s 的分支提交，拒绝合并：%s"), id, gitFailure(p))
+	} else if strings.TrimSpace(p.stdout) == "0" {
+		return outcome, fmt.Errorf(tr("任务 %s 的分支没有可合并的提交"), id)
 	}
 	// Trial merge in a throwaway worktree: conflicts abort cleanly and
 	// never leave the main workspace half-merged.
@@ -2406,7 +2613,7 @@ func mergeTask(project, id string, cleanup bool) (mergeOutcome, error) {
 		_ = git(project, 60*time.Second, "worktree", "prune")
 	}
 	if p := git(project, 120*time.Second, "worktree", "add", "--detach", checkWT, base); p.code != 0 {
-		return outcome, fmt.Errorf("创建试合并 worktree 失败：%s", strings.TrimSpace(firstNonEmpty(p.stderr, p.stdout)))
+		return outcome, fmt.Errorf(tr("创建试合并 worktree 失败：%s"), strings.TrimSpace(firstNonEmpty(p.stderr, p.stdout)))
 	}
 	trial := git(checkWT, 120*time.Second, "merge", "--no-commit", "--no-ff", branch)
 	if trial.code != 0 {
@@ -2415,10 +2622,10 @@ func mergeTask(project, id string, cleanup bool) (mergeOutcome, error) {
 		removeCheck()
 		files := strings.Fields(conflicts.stdout)
 		if len(files) > 0 {
-			return outcome, fmt.Errorf("任务 %s 与 %s 有合并冲突（%s），已中止，未改动主工作区",
+			return outcome, fmt.Errorf(tr("任务 %s 与 %s 有合并冲突（%s），已中止，未改动主工作区"),
 				id, base, strings.Join(files, ", "))
 		}
-		return outcome, fmt.Errorf("任务 %s 试合并失败，已中止：%s", id,
+		return outcome, fmt.Errorf(tr("任务 %s 试合并失败，已中止：%s"), id,
 			strings.TrimSpace(firstNonEmpty(trial.stderr, trial.stdout)))
 	}
 	_ = git(checkWT, 30*time.Second, "merge", "--abort")
@@ -2427,13 +2634,22 @@ func mergeTask(project, id string, cleanup bool) (mergeOutcome, error) {
 	mergeArgs := append(gitIdentityArgs(project), "merge", "--no-ff", "-m", mergeMsg, branch)
 	if p := git(project, 120*time.Second, mergeArgs...); p.code != 0 {
 		_ = git(project, 30*time.Second, "merge", "--abort")
-		return outcome, fmt.Errorf("合并失败，已中止并恢复：%s", strings.TrimSpace(firstNonEmpty(p.stderr, p.stdout)))
+		return outcome, fmt.Errorf(tr("合并失败，已中止并恢复：%s"), strings.TrimSpace(firstNonEmpty(p.stderr, p.stdout)))
 	}
-	commit := strings.TrimSpace(git(project, 30*time.Second, "rev-parse", "HEAD").stdout)
+	commitCmd := git(project, 30*time.Second, "rev-parse", "HEAD")
+	if commitCmd.err != nil || commitCmd.code != 0 {
+		return outcome, fmt.Errorf(tr("合并后无法读取提交：%s"), gitFailure(commitCmd))
+	}
+	commit := strings.TrimSpace(commitCmd.stdout)
+	if commit == "" {
+		return outcome, fmt.Errorf(tr("合并后提交为空，拒绝写入结果"))
+	}
 	data["status"] = "merged"
 	data["merged_commit"] = commit
 	data["merged_at"] = now()
-	_ = writeJSON(filepath.Join(dirs.results, id+".json"), data)
+	if err := writeJSON(filepath.Join(dirs.results, id+".json"), data); err != nil {
+		return outcome, fmt.Errorf(tr("合并已完成但写入结果失败：%w"), err)
+	}
 	refreshReviewPacket(project, id)
 	recordEvent(project, id, "approved", "merged", commit)
 	writePMStatus(project)
@@ -2442,7 +2658,7 @@ func mergeTask(project, id string, cleanup bool) (mergeOutcome, error) {
 		Cleanup: cleanup, Status: "merged",
 	}
 	if cleanup {
-		if fileExists(worktree) {
+		if isRealDir(worktree) {
 			_ = git(project, 60*time.Second, "worktree", "remove", "--force", worktree)
 		}
 		_ = git(project, 30*time.Second, "branch", "-d", branch)
@@ -2453,7 +2669,7 @@ func mergeTask(project, id string, cleanup bool) (mergeOutcome, error) {
 func cmdMerge(project, id string, cleanup bool) int {
 	project = absPath(project)
 	if !validTaskID(id) {
-		fmt.Println("任务 id 格式不合法。")
+		fmt.Println(tr("任务 id 格式不合法。"))
 		return 2
 	}
 	outcome, err := mergeTask(project, id, cleanup)
@@ -2461,9 +2677,9 @@ func cmdMerge(project, id string, cleanup bool) int {
 		fmt.Println(err)
 		return 1
 	}
-	fmt.Printf("任务 %s 已合并到 %s（合并提交 %s）。\n", id, outcome.BaseBranch, outcome.MergedCommit)
+	fmt.Printf(tr("任务 %s 已合并到 %s（合并提交 %s）。\n"), id, outcome.BaseBranch, outcome.MergedCommit)
 	if cleanup {
-		fmt.Println("已清理任务 worktree 与分支。")
+		fmt.Println(tr("已清理任务 worktree 与分支。"))
 	}
 	return 0
 }
@@ -2521,9 +2737,9 @@ func renderCost(project string) string {
 	dirs := dirsFor(project)
 	files := listTaskFiles(dirs.results)
 	var b strings.Builder
-	fmt.Fprintf(&b, "MuserQuest 成本账本：%s\n", project)
+	fmt.Fprintf(&b, tr("MuserQuest 成本账本：%s\n"), project)
 	if len(files) == 0 {
-		b.WriteString("暂无任务结果。\n")
+		b.WriteString(tr("暂无任务结果。\n"))
 		return b.String()
 	}
 	type modelAgg struct {
@@ -2549,7 +2765,7 @@ func renderCost(project string) string {
 		}
 		agg.count++
 		agg.duration += dur
-		tokenText := "token 未知"
+		tokenText := tr("token 未知")
 		if n, ok := toInt(data["token_total"]); ok {
 			tokenText = fmt.Sprintf("token %d", n)
 			totalTokens += n
@@ -2557,12 +2773,12 @@ func renderCost(project string) string {
 			agg.tokens += n
 			agg.known++
 		}
-		fmt.Fprintf(&b, "- %s %s（%s / %s / %s，耗时 %s，%s）\n",
+		fmt.Fprintf(&b, tr("- %s %s（%s / %s / %s，耗时 %s，%s）\n"),
 			taskIDOf(data, f), getString(data, "title", ""),
 			getString(data, "agent", "?"), model, getString(data, "effort", "?"),
 			formatDuration(time.Duration(dur)*time.Second), tokenText)
 	}
-	b.WriteString("按模型汇总：\n")
+	b.WriteString(tr("按模型汇总：\n"))
 	names := make([]string, 0, len(models))
 	for name := range models {
 		names = append(names, name)
@@ -2570,18 +2786,23 @@ func renderCost(project string) string {
 	sort.Strings(names)
 	for _, name := range names {
 		agg := models[name]
-		fmt.Fprintf(&b, "- %s：%d 个任务，总耗时 %s，token 合计 %d（%d/%d 个任务有记录）\n",
+		fmt.Fprintf(&b, tr("- %s：%d 个任务，总耗时 %s，token 合计 %d（%d/%d 个任务有记录）\n"),
 			name, agg.count, formatDuration(time.Duration(agg.duration)*time.Second),
 			agg.tokens, agg.known, agg.count)
 	}
-	fmt.Fprintf(&b, "总计：%d 个任务，总耗时 %s，token 合计 %d（仅统计有记录的 %d/%d 个任务，其余未知不估算）\n",
+	fmt.Fprintf(&b, tr("总计：%d 个任务，总耗时 %s，token 合计 %d（仅统计有记录的 %d/%d 个任务，其余未知不估算）\n"),
 		len(files), formatDuration(time.Duration(totalDuration)*time.Second),
 		totalTokens, knownTokens, len(files))
 	return b.String()
 }
 
 func cmdCost(project string) int {
-	fmt.Print(renderCost(absPath(project)))
+	project = absPath(project)
+	if err := validateProjectStateLayout(project); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Print(renderCost(project))
 	return 0
 }
 
@@ -2594,13 +2815,13 @@ func formatDuration(d time.Duration) string {
 	sec := int(d.Seconds())
 	switch {
 	case sec < 60:
-		return fmt.Sprintf("%d秒", sec)
+		return fmt.Sprintf(tr("%d秒"), sec)
 	case sec < 3600:
-		return fmt.Sprintf("%d分%02d秒", sec/60, sec%60)
+		return fmt.Sprintf(tr("%d分%02d秒"), sec/60, sec%60)
 	case sec < 86400:
-		return fmt.Sprintf("%d时%02d分", sec/3600, (sec%3600)/60)
+		return fmt.Sprintf(tr("%d时%02d分"), sec/3600, (sec%3600)/60)
 	default:
-		return fmt.Sprintf("%d天%d时", sec/86400, (sec%86400)/3600)
+		return fmt.Sprintf(tr("%d天%d时"), sec/86400, (sec%86400)/3600)
 	}
 }
 
@@ -2676,10 +2897,10 @@ func truncateRunes(s string, n int) string {
 // reports; watch never kills a worker.
 func stuckHint(elapsed, sinceLog, timeout, stuckAfter time.Duration, hasLog bool) string {
 	if timeout > 0 && elapsed > timeout {
-		return "已超时"
+		return tr("已超时")
 	}
 	if hasLog && stuckAfter > 0 && sinceLog > stuckAfter {
-		return "疑似卡住"
+		return tr("疑似卡住")
 	}
 	return ""
 }
@@ -2687,7 +2908,7 @@ func stuckHint(elapsed, sinceLog, timeout, stuckAfter time.Duration, hasLog bool
 func acceptanceSummary(data jsonMap) string {
 	raw, ok := data["acceptance"].([]any)
 	if !ok || len(raw) == 0 {
-		return "验收：无"
+		return tr("验收：无")
 	}
 	for _, item := range raw {
 		m, ok := item.(map[string]any)
@@ -2695,10 +2916,10 @@ func acceptanceSummary(data jsonMap) string {
 			continue
 		}
 		if code, ok := toInt(m["exit_code"]); ok && code != 0 {
-			return "验收：未通过"
+			return tr("验收：未通过")
 		}
 	}
-	return "验收：通过"
+	return tr("验收：通过")
 }
 
 func diffStatSummary(data jsonMap) string {
@@ -2709,7 +2930,7 @@ func diffStatSummary(data jsonMap) string {
 	lines := strings.Split(stat, "\n")
 	first := strings.TrimSpace(lines[0])
 	if len(lines) > 1 {
-		return fmt.Sprintf("%s …（共%d行）", truncateRunes(first, 80), len(lines))
+		return fmt.Sprintf(tr("%s …（共%d行）"), truncateRunes(first, 80), len(lines))
 	}
 	return truncateRunes(first, 80)
 }
@@ -2729,7 +2950,7 @@ func taskIDOf(data jsonMap, path string) string {
 func renderMonitor(project string, stuckAfter time.Duration, resultLimit int, nowT time.Time) string {
 	dirs := dirsFor(project)
 	var b strings.Builder
-	fmt.Fprintf(&b, "项目：%s\n", project)
+	fmt.Fprintf(&b, tr("项目：%s\n"), project)
 	if pending, err := filepath.Glob(filepath.Join(pmRequestsDir(project), "*.json")); err == nil {
 		fmt.Fprintf(&b, "pm requests: %d\n", len(pending))
 	}
@@ -2740,13 +2961,13 @@ func renderMonitor(project string, stuckAfter time.Duration, resultLimit int, no
 		data, _ := readJSON(f, jsonMap{}).(jsonMap)
 		waited := ""
 		if created, ok := parseTimeValue(data["created_at"]); ok {
-			waited = "，已排队 " + formatDuration(nowT.Sub(created))
+			waited = tr("，已排队 ") + formatDuration(nowT.Sub(created))
 		}
 		depNote := ""
 		if getString(data, "status", "") == "blocked" {
 			depNote = "，blocked：" + getString(data, "blocked_reason", "")
 		} else if state := dependencyState(project, data); state != "ready" {
-			depNote = "，等待依赖 " + strings.TrimPrefix(strings.TrimPrefix(state, "waiting:"), "blocked:")
+			depNote = tr("，等待依赖 ") + strings.TrimPrefix(strings.TrimPrefix(state, "waiting:"), "blocked:")
 		}
 		fmt.Fprintf(&b, "  - %s %s（%s / %s%s%s）\n",
 			taskIDOf(data, f), getString(data, "title", ""),
@@ -2783,21 +3004,21 @@ func renderMonitor(project string, stuckAfter time.Duration, resultLimit int, no
 		hint := stuckHint(elapsed, sinceLog, timeout, stuckAfter, hasLog)
 		timeoutText := ""
 		if timeout > 0 {
-			timeoutText = " / 超时上限 " + formatDuration(timeout)
+			timeoutText = tr(" / 超时上限 ") + formatDuration(timeout)
 		}
 		hintText := ""
 		if hint != "" {
 			hintText = " ⚠ " + hint
-			if hint == "疑似卡住" {
-				hintText += fmt.Sprintf("（日志 %s 无新输出）", formatDuration(sinceLog))
+			if hint == tr("疑似卡住") {
+				hintText += fmt.Sprintf(tr("（日志 %s 无新输出）"), formatDuration(sinceLog))
 			}
 		}
-		fmt.Fprintf(&b, "  - %s %s（%s / %s，已运行 %s%s）%s\n",
+		fmt.Fprintf(&b, tr("  - %s %s（%s / %s，已运行 %s%s）%s\n"),
 			id, getString(data, "title", ""),
 			getString(data, "agent", ""), getString(data, "model", ""),
 			formatDuration(elapsed), timeoutText, hintText)
 		if line != "" {
-			fmt.Fprintf(&b, "      最近日志：%s\n", line)
+			fmt.Fprintf(&b, tr("      最近日志：%s\n"), line)
 		}
 	}
 
@@ -2808,7 +3029,7 @@ func renderMonitor(project string, stuckAfter time.Duration, resultLimit int, no
 		f := results[i]
 		data, _ := readJSON(f, jsonMap{}).(jsonMap)
 		changed, _ := data["changed_files"].([]any)
-		extra := acceptanceSummary(data) + fmt.Sprintf("，改动 %d 个文件", len(changed))
+		extra := acceptanceSummary(data) + fmt.Sprintf(tr("，改动 %d 个文件"), len(changed))
 		if stat := diffStatSummary(data); stat != "" {
 			extra += "，" + stat
 		}
@@ -2830,6 +3051,10 @@ type monitorOptions struct {
 // Read-only: monitor never creates or modifies project files.
 func cmdMonitor(project string, o monitorOptions) int {
 	project = absPath(project)
+	if err := validateProjectStateLayout(project); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	stuckAfter := time.Duration(o.stuckMinutes) * time.Minute
 	if o.once {
 		fmt.Print(renderMonitor(project, stuckAfter, 10, time.Now()))
@@ -2841,12 +3066,12 @@ func cmdMonitor(project string, o monitorOptions) int {
 	interval := time.Duration(o.intervalSec) * time.Second
 	for {
 		fmt.Print("\033[H\033[2J")
-		fmt.Printf("MuserQuest monitor（每 %d 秒刷新，Ctrl+C 退出）%s\n",
+		fmt.Printf(tr("MuserQuest monitor（每 %d 秒刷新，Ctrl+C 退出）%s\n"),
 			o.intervalSec, time.Now().Format("15:04:05"))
 		fmt.Print(renderMonitor(project, stuckAfter, 5, time.Now()))
 		select {
 		case <-stop:
-			fmt.Println("\n已退出 monitor。")
+			fmt.Println(tr("\n已退出 monitor。"))
 			return 0
 		case <-time.After(interval):
 		}
@@ -2899,15 +3124,15 @@ func cmdService(action string) int {
 	}
 	home, _ := os.UserHomeDir()
 	if action == "status" {
-		fmt.Printf("平台：%s\n", platformName())
-		fmt.Println("Bridge 命令：muserquest bridge daemon")
+		fmt.Printf(tr("平台：%s\n"), platformName())
+		fmt.Println(tr("Bridge 命令：muserquest bridge daemon"))
 		switch runtime.GOOS {
 		case "darwin":
-			fmt.Println("服务文件：~/Library/LaunchAgents/quest.muser.bridge.plist")
+			fmt.Println(tr("服务文件：~/Library/LaunchAgents/quest.muser.bridge.plist"))
 		case "linux":
-			fmt.Println("服务文件：~/.config/systemd/user/muserquest-bridge.service")
+			fmt.Println(tr("服务文件：~/.config/systemd/user/muserquest-bridge.service"))
 		case "windows":
-			fmt.Println("计划任务：MuserQuestBridge")
+			fmt.Println(tr("计划任务：MuserQuestBridge"))
 		}
 		return 0
 	}
@@ -2917,7 +3142,7 @@ func cmdService(action string) int {
 		if action == "uninstall" {
 			runCmd(30*time.Second, "", "", "launchctl", "unload", plist)
 			_ = os.Remove(plist)
-			fmt.Println("已卸载 macOS Bridge 服务。")
+			fmt.Println(tr("已卸载 macOS Bridge 服务。"))
 			return 0
 		}
 		_ = os.MkdirAll(filepath.Dir(plist), 0o755)
@@ -2929,7 +3154,7 @@ func cmdService(action string) int {
 		runCmd(30*time.Second, "", "", "launchctl", "unload", plist)
 		p := runCmd(30*time.Second, "", "", "launchctl", "load", plist)
 		if p.code == 0 {
-			fmt.Println("Bridge 已设置为 macOS 登录后自动运行。")
+			fmt.Println(tr("Bridge 已设置为 macOS 登录后自动运行。"))
 		} else {
 			fmt.Println(firstNonEmpty(p.stderr, p.stdout))
 		}
@@ -2940,7 +3165,7 @@ func cmdService(action string) int {
 			runCmd(30*time.Second, "", "", "systemctl", "--user", "disable", "--now", "muserquest-bridge.service")
 			_ = os.Remove(unit)
 			runCmd(30*time.Second, "", "", "systemctl", "--user", "daemon-reload")
-			fmt.Println("已卸载 Linux Bridge 服务。")
+			fmt.Println(tr("已卸载 Linux Bridge 服务。"))
 			return 0
 		}
 		_ = os.MkdirAll(filepath.Dir(unit), 0o755)
@@ -2951,17 +3176,17 @@ func cmdService(action string) int {
 		p1 := runCmd(30*time.Second, "", "", "systemctl", "--user", "daemon-reload")
 		p2 := runCmd(30*time.Second, "", "", "systemctl", "--user", "enable", "--now", "muserquest-bridge.service")
 		if p1.code == 0 && p2.code == 0 {
-			fmt.Println("Bridge 已设置为 Linux 用户服务并启动。")
+			fmt.Println(tr("Bridge 已设置为 Linux 用户服务并启动。"))
 			return 0
 		}
-		fmt.Println("systemd 用户服务不可用；可手动运行：muserquest bridge daemon")
+		fmt.Println(tr("systemd 用户服务不可用；可手动运行：muserquest bridge daemon"))
 		fmt.Println(strings.TrimSpace(firstNonEmpty(p2.stderr, p2.stdout)))
 		return 1
 	case "windows":
 		if action == "uninstall" {
 			p := runCmd(30*time.Second, "", "", "schtasks", "/Delete", "/TN", "MuserQuestBridge", "/F")
 			if p.code == 0 {
-				fmt.Println("已卸载 Windows Bridge 计划任务。")
+				fmt.Println(tr("已卸载 Windows Bridge 计划任务。"))
 			} else {
 				fmt.Println(firstNonEmpty(p.stderr, p.stdout))
 			}
@@ -2971,19 +3196,19 @@ func cmdService(action string) int {
 		p := runCmd(30*time.Second, "", "", "schtasks", "/Create", "/TN", "MuserQuestBridge",
 			"/TR", command, "/SC", "ONLOGON", "/F")
 		if p.code == 0 {
-			fmt.Println("Bridge 已设置为 Windows 登录后自动运行。")
+			fmt.Println(tr("Bridge 已设置为 Windows 登录后自动运行。"))
 		} else {
 			fmt.Println(firstNonEmpty(p.stderr, p.stdout))
 		}
 		return p.code
 	}
-	fmt.Printf("暂不支持在 %s 自动安装服务；可手动运行：muserquest bridge daemon\n", platformName())
+	fmt.Printf(tr("暂不支持在 %s 自动安装服务；可手动运行：muserquest bridge daemon\n"), platformName())
 	return 1
 }
 
 // ---- CLI parsing ----
 
-const mainHelp = `usage: muserquest [-h] [--version]
+const mainHelpZH = `usage: muserquest [-h] [--version]
                   {setup,doctor,init,enqueue,run-once,bridge,service,monitor,models,review,cancel,merge,cost,callback,pm,quarantine}
                   ...
 
@@ -3011,9 +3236,12 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --version             show program's version number and exit
+
+environment:
+  MUSERQUEST_LANG       zh（默认）、en 或 auto；也可在全局 config.json 设置 language
 `
 
-var subHelp = map[string]string{
+var subHelpZH = map[string]string{
 	"setup": `usage: muserquest setup [-h] [--agent <worker>] [--max-workers MAX_WORKERS]
 
 options:
@@ -3224,7 +3452,7 @@ func parseFlags(args []string, specs map[string]flagSpec) (*parsedArgs, error) {
 		name, value, hasValue := strings.Cut(arg[2:], "=")
 		spec, ok := specs[name]
 		if !ok {
-			return nil, fmt.Errorf("未知参数：--%s", name)
+			return nil, fmt.Errorf(tr("未知参数：--%s"), name)
 		}
 		if spec.kind == "bool" {
 			p.bools[name] = true
@@ -3232,7 +3460,7 @@ func parseFlags(args []string, specs map[string]flagSpec) (*parsedArgs, error) {
 		}
 		if !hasValue {
 			if i+1 >= len(args) {
-				return nil, fmt.Errorf("参数 --%s 需要一个值", name)
+				return nil, fmt.Errorf(tr("参数 --%s 需要一个值"), name)
 			}
 			i++
 			value = args[i]
@@ -3245,7 +3473,7 @@ func parseFlags(args []string, specs map[string]flagSpec) (*parsedArgs, error) {
 				}
 			}
 			if !valid {
-				return nil, fmt.Errorf("参数 --%s 只能是 %s", name, strings.Join(spec.choices, "/"))
+				return nil, fmt.Errorf(tr("参数 --%s 只能是 %s"), name, strings.Join(spec.choices, "/"))
 			}
 		}
 		if spec.kind == "repeat" {
@@ -3268,21 +3496,21 @@ func hasHelp(args []string) bool {
 
 func run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprint(os.Stderr, mainHelp)
+		fmt.Fprint(os.Stderr, mainHelpText())
 		return 2
 	}
 	switch args[0] {
 	case "-h", "--help":
-		fmt.Print(mainHelp)
+		fmt.Print(mainHelpText())
 		return 0
 	case "--version":
 		fmt.Println(version)
 		return 0
 	}
 	cmd, rest := args[0], args[1:]
-	help, known := subHelp[cmd]
-	if !known {
-		fmt.Fprintf(os.Stderr, "未知命令：%s\n%s", cmd, mainHelp)
+	help := subHelpText(cmd)
+	if !subHelpKnown(cmd) {
+		fmt.Fprintf(os.Stderr, tr("未知命令：%s\n%s"), cmd, mainHelpText())
 		return 2
 	}
 	if hasHelp(rest) {
@@ -3309,7 +3537,7 @@ func run(args []string) int {
 		if v, ok := p.flags["max-workers"]; ok {
 			n, err := strconv.Atoi(v)
 			if err != nil {
-				return fail(fmt.Errorf("--max-workers 必须是整数"))
+				return fail(fmt.Errorf(tr("--max-workers 必须是整数")))
 			}
 			maxWorkers = n
 		}
@@ -3330,7 +3558,7 @@ func run(args []string) int {
 			return fail(err)
 		}
 		if len(p.positional) != 1 {
-			return fail(fmt.Errorf("init 需要一个项目路径"))
+			return fail(fmt.Errorf(tr("init 需要一个项目路径")))
 		}
 		o := initOptions{
 			path: p.positional[0], name: p.flags["name"], agent: p.flags["agent"],
@@ -3354,7 +3582,7 @@ func run(args []string) int {
 			return fail(err)
 		}
 		if len(p.positional) != 1 {
-			return fail(fmt.Errorf("enqueue 需要一个项目路径"))
+			return fail(fmt.Errorf(tr("enqueue 需要一个项目路径")))
 		}
 		return cmdEnqueue(enqueueOptions{
 			project: p.positional[0], taskFile: p.flags["task-file"],
@@ -3370,14 +3598,14 @@ func run(args []string) int {
 			return fail(err)
 		}
 		if len(p.positional) != 1 {
-			return fail(fmt.Errorf("run-once 需要一个项目路径"))
+			return fail(fmt.Errorf(tr("run-once 需要一个项目路径")))
 		}
 		return cmdRunOnce(p.positional[0])
 	case "bridge":
 		if len(rest) == 1 && rest[0] == "daemon" {
 			return cmdDaemon()
 		}
-		fmt.Fprint(os.Stderr, subHelp["bridge"])
+		fmt.Fprint(os.Stderr, subHelpText("bridge"))
 		return 2
 	case "service":
 		if len(rest) == 1 {
@@ -3386,7 +3614,7 @@ func run(args []string) int {
 				return cmdService(rest[0])
 			}
 		}
-		fmt.Fprint(os.Stderr, subHelp["service"])
+		fmt.Fprint(os.Stderr, subHelpText("service"))
 		return 2
 	case "monitor":
 		p, err := parseFlags(rest, map[string]flagSpec{
@@ -3397,20 +3625,20 @@ func run(args []string) int {
 			return fail(err)
 		}
 		if len(p.positional) != 1 {
-			return fail(fmt.Errorf("monitor 需要一个项目路径"))
+			return fail(fmt.Errorf(tr("monitor 需要一个项目路径")))
 		}
 		o := monitorOptions{once: p.bools["once"], intervalSec: 2, stuckMinutes: 5}
 		if v, ok := p.flags["interval"]; ok {
 			n, err := strconv.Atoi(v)
 			if err != nil || n < 1 || n > 3600 {
-				return fail(fmt.Errorf("--interval 必须是 1 到 3600 的整数秒"))
+				return fail(fmt.Errorf(tr("--interval 必须是 1 到 3600 的整数秒")))
 			}
 			o.intervalSec = n
 		}
 		if v, ok := p.flags["stuck-minutes"]; ok {
 			n, err := strconv.Atoi(v)
 			if err != nil || n < 1 || n > 1440 {
-				return fail(fmt.Errorf("--stuck-minutes 必须是 1 到 1440 的整数"))
+				return fail(fmt.Errorf(tr("--stuck-minutes 必须是 1 到 1440 的整数")))
 			}
 			o.stuckMinutes = n
 		}
@@ -3421,12 +3649,12 @@ func run(args []string) int {
 			return fail(err)
 		}
 		if len(p.positional) != 1 {
-			return fail(fmt.Errorf("models 需要一个项目路径"))
+			return fail(fmt.Errorf(tr("models 需要一个项目路径")))
 		}
 		return cmdModels(p.positional[0], p.bools["json"])
 	case "pm":
 		if len(rest) == 0 {
-			fmt.Fprint(os.Stderr, subHelp["pm"])
+			fmt.Fprint(os.Stderr, subHelpText("pm"))
 			return 2
 		}
 		action := rest[0]
@@ -3438,7 +3666,7 @@ func run(args []string) int {
 				return fail(err)
 			}
 			if len(p.positional) != 1 {
-				return fail(fmt.Errorf("pm token 需要一个项目路径"))
+				return fail(fmt.Errorf(tr("pm token 需要一个项目路径")))
 			}
 			return cmdPMToken(p.positional[0])
 		case "status":
@@ -3447,16 +3675,16 @@ func run(args []string) int {
 				return fail(err)
 			}
 			if len(p.positional) != 1 {
-				return fail(fmt.Errorf("pm status 需要一个项目路径"))
+				return fail(fmt.Errorf(tr("pm status 需要一个项目路径")))
 			}
 			return cmdPMStatus(p.positional[0])
 		default:
-			fmt.Fprint(os.Stderr, subHelp["pm"])
+			fmt.Fprint(os.Stderr, subHelpText("pm"))
 			return 2
 		}
 	case "quarantine":
 		if len(rest) == 0 {
-			fmt.Fprint(os.Stderr, subHelp["quarantine"])
+			fmt.Fprint(os.Stderr, subHelpText("quarantine"))
 			return 2
 		}
 		action := rest[0]
@@ -3468,7 +3696,7 @@ func run(args []string) int {
 				return fail(err)
 			}
 			if len(p.positional) != 1 {
-				return fail(fmt.Errorf("quarantine list 需要一个项目路径"))
+				return fail(fmt.Errorf(tr("quarantine list 需要一个项目路径")))
 			}
 			return cmdQuarantineList(p.positional[0])
 		case "clean":
@@ -3477,7 +3705,7 @@ func run(args []string) int {
 				return fail(err)
 			}
 			if len(p.positional) != 1 {
-				return fail(fmt.Errorf("quarantine clean 需要一个项目路径"))
+				return fail(fmt.Errorf(tr("quarantine clean 需要一个项目路径")))
 			}
 			return cmdQuarantineClean(p.positional[0], p.bools["yes"])
 		case "restore":
@@ -3486,16 +3714,16 @@ func run(args []string) int {
 				return fail(err)
 			}
 			if len(p.positional) != 2 {
-				return fail(fmt.Errorf("quarantine restore 需要项目路径和隔离目录名"))
+				return fail(fmt.Errorf(tr("quarantine restore 需要项目路径和隔离目录名")))
 			}
 			return cmdQuarantineRestore(p.positional[0], p.positional[1], p.bools["yes"])
 		default:
-			fmt.Fprint(os.Stderr, subHelp["quarantine"])
+			fmt.Fprint(os.Stderr, subHelpText("quarantine"))
 			return 2
 		}
 	case "callback":
 		if len(rest) == 0 {
-			fmt.Fprint(os.Stderr, subHelp["callback"])
+			fmt.Fprint(os.Stderr, subHelpText("callback"))
 			return 2
 		}
 		action := rest[0]
@@ -3510,7 +3738,7 @@ func run(args []string) int {
 				return fail(err)
 			}
 			if len(p.positional) != 0 {
-				return fail(fmt.Errorf("callback setup 不接受位置参数"))
+				return fail(fmt.Errorf(tr("callback setup 不接受位置参数")))
 			}
 			o := callbackSetupOptions{
 				to: p.flags["to"], smtpHost: p.flags["smtp-host"],
@@ -3519,7 +3747,7 @@ func run(args []string) int {
 			if v, ok := p.flags["smtp-port"]; ok {
 				n, err := strconv.Atoi(v)
 				if err != nil || n < 1 || n > 65535 {
-					return fail(fmt.Errorf("--smtp-port 必须是 1 到 65535 的整数"))
+					return fail(fmt.Errorf(tr("--smtp-port 必须是 1 到 65535 的整数")))
 				}
 				o.smtpPort = n
 			}
@@ -3530,7 +3758,7 @@ func run(args []string) int {
 				return fail(err)
 			}
 			if len(p.positional) != 0 {
-				return fail(fmt.Errorf("callback %s 不接受位置参数", action))
+				return fail(fmt.Errorf(tr("callback %s 不接受位置参数"), action))
 			}
 			return cmdCallback(action, callbackSetupOptions{})
 		case "verify":
@@ -3544,16 +3772,16 @@ func run(args []string) int {
 				p.positional = p.positional[:2]
 			}
 			if len(p.positional) != 2 {
-				return fail(fmt.Errorf("callback verify 需要项目路径和任务 id"))
+				return fail(fmt.Errorf(tr("callback verify 需要项目路径和任务 id")))
 			}
 			if p.flags["token"] == "" {
-				return fail(fmt.Errorf("callback verify 需要 --token"))
+				return fail(fmt.Errorf(tr("callback verify 需要 --token")))
 			}
 			return cmdCallback("verify", callbackSetupOptions{
 				positional: p.positional, token: p.flags["token"],
 			})
 		default:
-			return fail(fmt.Errorf("callback 只支持 setup/test/status/verify"))
+			return fail(fmt.Errorf(tr("callback 只支持 setup/test/status/verify")))
 		}
 	case "cancel":
 		p, err := parseFlags(rest, map[string]flagSpec{})
@@ -3561,7 +3789,7 @@ func run(args []string) int {
 			return fail(err)
 		}
 		if len(p.positional) != 2 {
-			return fail(fmt.Errorf("cancel 需要项目路径和任务 id"))
+			return fail(fmt.Errorf(tr("cancel 需要项目路径和任务 id")))
 		}
 		return cmdCancel(p.positional[0], p.positional[1])
 	case "review":
@@ -3574,13 +3802,13 @@ func run(args []string) int {
 			return fail(err)
 		}
 		if len(p.positional) != 2 {
-			return fail(fmt.Errorf("review 需要项目路径和任务 id"))
+			return fail(fmt.Errorf(tr("review 需要项目路径和任务 id")))
 		}
 		if p.bools["approve"] == p.bools["reject"] {
-			return fail(fmt.Errorf("review 需要 --approve 或 --reject 之一"))
+			return fail(fmt.Errorf(tr("review 需要 --approve 或 --reject 之一")))
 		}
 		if p.bools["rework"] && !p.bools["reject"] {
-			return fail(fmt.Errorf("--rework 只能与 --reject 一起使用"))
+			return fail(fmt.Errorf(tr("--rework 只能与 --reject 一起使用")))
 		}
 		return cmdReview(p.positional[0], p.positional[1], reviewOptions{
 			approve: p.bools["approve"], reject: p.bools["reject"],
@@ -3593,7 +3821,7 @@ func run(args []string) int {
 			return fail(err)
 		}
 		if len(p.positional) != 2 {
-			return fail(fmt.Errorf("merge 需要项目路径和任务 id"))
+			return fail(fmt.Errorf(tr("merge 需要项目路径和任务 id")))
 		}
 		return cmdMerge(p.positional[0], p.positional[1], p.bools["cleanup"])
 	case "cost":
@@ -3602,7 +3830,7 @@ func run(args []string) int {
 			return fail(err)
 		}
 		if len(p.positional) != 1 {
-			return fail(fmt.Errorf("cost 需要一个项目路径"))
+			return fail(fmt.Errorf(tr("cost 需要一个项目路径")))
 		}
 		return cmdCost(p.positional[0])
 	}

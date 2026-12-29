@@ -1,5 +1,7 @@
 # MuserQuest 工作流
 
+> English: [WORKFLOW.en.md](WORKFLOW.en.md)
+
 ## 初始化顺序
 1. 选择执行 Worker（只支持 CLI 型）：Codex CLI / Claude Code / Gemini CLI / OpenCode / 自定义 CLI；未安装的内置 CLI 通过官方渠道自动安装。
 2. 选择项目默认模型：优先使用 Worker 报告的可用模型，同时列出项目当前模型和已使用模型。

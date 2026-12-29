@@ -2,6 +2,8 @@
 
 官网：[Muser.Quest](https://muser.quest)
 
+> English: [Tutorial (English)](TUTORIAL.en.md) · [PM Coordinator protocol (English)](PM_PROTOCOL.en.md) · [Security policy (English)](../SECURITY.en.md)
+
 > MuserQuest 是一套跨平台智能体协作工作流，支持 **Windows、Linux、macOS**。
 >
 > 核心理念：用户只和 MuserQuest 交谈；MuserQuest 负责可行性、需求、UI/UX、计划、任务拆分、模型路由和审查；用户选择的 CLI Worker（Codex CLI、Claude Code、Gemini CLI、OpenCode）在独立 Git 分支和 worktree 中完成任务。
@@ -119,6 +121,31 @@ PM Coordinator 是 Bridge 内的项目级文件协议。项目侧聊（例如被
 官网一键安装脚本是首选路径：一条命令完成下载、SHA256 校验和安装。
 
 安装脚本会创建顶层工作目录 `~/muserquest`（可用 `MUSERQUEST_WORKSPACE` 覆盖）；全新或空目录同时创建 `projects/`，已有目录内容不会被覆盖。安装末尾会显示 Muse 授权目录步骤：打开 Muse 的 `Settings → File system access → Allowed folders → Add folder`，选择 `~/muserquest`。macOS 交互安装可选择立即打开 Muse 完成该步骤；`--yes`/非交互模式只打印指引，不会修改 Muse 设置；`MUSERQUEST_SKIP_MUSE_AUTH=1` 可跳过本次引导。实际授权仍需在 Muse 的目录选择器中由用户确认。
+
+后续 Release 的资产附带 GitHub artifact attestation（Sigstore 构建来源证明）。需要独立核对来源时，下载资产后运行：
+
+```bash
+gh attestation verify <下载的文件> --repo VeraSolene/MuserQuest
+```
+
+安装脚本本身仍只校验 SHA256，不要求安装 GitHub CLI；Apple Developer ID 与 Windows 代码签名仍未启用。
+
+### 4.0 CLI 语言
+
+CLI 默认保留中文，可用环境变量或全局配置选择英文：
+
+```bash
+MUSERQUEST_LANG=en muserquest doctor
+```
+
+- `zh`：中文（默认）。
+- `en`：英文。
+- `auto`：跟随 `LC_ALL`/`LC_MESSAGES`/`LANG`，`en*` 使用英文，其余使用中文。
+- 环境变量优先于全局 `~/.muserquest/config.json` 中的 `"language": "en"` / `"auto"`。
+
+帮助、错误、状态、提示、生成的邮件/通知以及 `init` 选择的新项目模板按当前语言输出；已保存的任务、结果和 PM 文件不会被追溯改写；`queued`、`needs_review`、`dispatch`、`review` 等状态和动作标识保持不变。完整英文文档见 [English tutorial](TUTORIAL.en.md)、[English PM protocol](PM_PROTOCOL.en.md) 与 [English security policy](../SECURITY.en.md)。
+
+后台 Bridge 服务不会继承当前 shell 的环境变量；需要服务本身使用英文时，请在全局 `~/.muserquest/config.json` 中设置 `"language": "en"`。
 
 ### 4.1 macOS
 
@@ -505,7 +532,7 @@ OpenCode Worker 使用其原生 `opencode acp`（Agent Client Protocol）接口�
 
 新项目默认启用严格 Worker 隔离（`worker_sandbox: "required"`），对 Worker **及其验收命令**生效，验收命令可能运行 Worker 修改过的测试脚本，因此不能豁免：
 
-- **macOS**：使用系统 `sandbox-exec`。阻止写入当前项目根（worktree 与其私有 Git 目录除外）、其他已注册项目、`MUSERQUEST_HOME`、shell 启动文件、`~/.local/bin` 和 `~/Library/LaunchAgents`；同时阻止读取当前项目状态（worktree 与其私有 Git 目录除外）、其他已注册项目、`MUSERQUEST_HOME` 和常见凭据目录。Codex 的内部沙箱会关闭以避免嵌套，由外层策略替代；OpenCode 已实测在外部隔离内正常执行。
+- **macOS**：使用系统 `sandbox-exec`。阻止写入当前项目根（worktree 与其私有 Git 目录除外）、其他已注册项目、`MUSERQUEST_HOME`、shell 启动文件、`~/.local/bin` 和 `~/Library/LaunchAgents`；同时阻止读取当前项目状态（worktree 与其私有 Git 目录除外）、其他已注册项目、`MUSERQUEST_HOME` 和常见凭据目录。外层隔离启用时，它是 Codex 的唯一沙箱策略：Codex 自己的 read-only/workspace-write 沙箱会被关闭（包括 `--sandbox=...`、`-s=...` 显式形式和缺省情况），app-server 使用 `danger-full-access`；显式 bypass 参数会被尊重。OpenCode 已实测在外部隔离内正常执行。
 - **Linux**：使用 `bubblewrap`（`bwrap`）。以只读根挂载启动，仅工作树、私有 Git 目录和必要的 Worker 状态目录可写，并隐藏 MuserQuest 状态、其他注册项目和常见凭据目录。需要先安装 bubblewrap（例如 `sudo apt-get install bubblewrap`）。
 - **Windows 与其他平台**：必须配置 `worker_sandbox_command`，把 Worker 放进外部容器或虚拟机运行；未配置时任务会被拒绝。
 
@@ -799,8 +826,10 @@ PM 请求文件和任务队列一样，等同本机代码执行授权。每个�
 - 只运行可信任务文件；验收命令会在本机执行。
 - PM 请求文件同样等同本机代码执行权限；只允许受信任的项目侧聊写请求，不要把秘密放进 prompt/审查 note，也不要让请求直接改队列或结果。
 - PM 请求需要项目令牌认证：每个请求顶层必须带用户提供的 `auth`，Bridge 只保存令牌哈希，处理前删除该字段，归档请求和响应不含令牌。`reviewer` 仍只是自述字段，认证不验证具体聊天身份。未启用严格隔离的 Worker 仍可能读取项目状态，因此令牌认证必须与严格 Worker 隔离同时使用；只运行来源可信的任务。
-- 新项目默认 `worker_sandbox: "required"`：macOS 对所有 Worker 启用 `sandbox-exec`，阻止写入项目根、其他注册项目、`MUSERQUEST_HOME`、shell 启动文件、`~/.local/bin` 和 LaunchAgents，并阻止读取项目状态（当前 worktree 及其私有 Git 目录除外）、其他注册项目、`MUSERQUEST_HOME` 和常见凭据目录；Linux 使用 `bubblewrap`，只读根、仅工作树/私有 Git/必要 Worker 状态可写并隐藏 MuserQuest 状态、其他项目和凭据目录；Windows 与其他平台必须配置 `worker_sandbox_command` 接入容器/VM，否则任务被拒绝。已有项目不会自动升级；网络通常仍可用，这不是完整系统沙箱。
+- 新项目默认 `worker_sandbox: "required"`：macOS 对所有 Worker 启用 `sandbox-exec`，阻止写入项目根、其他注册项目、`MUSERQUEST_HOME`、shell 启动文件、`~/.local/bin` 和 LaunchAgents，并阻止读取项目状态（当前 worktree 及其私有 Git 目录除外）、其他注册项目、`MUSERQUEST_HOME` 和常见凭据目录；Linux 使用 `bubblewrap`，只读根、仅工作树/私有 Git/必要 Worker 状态可写并隐藏 MuserQuest 状态、其他项目和凭据目录；Windows 与其他平台必须配置 `worker_sandbox_command` 接入容器/VM，否则任务被拒绝。外层隔离启用时，Codex 的内部沙盒（包括显式参数和缺省策略）由外层策略替代，app-server 使用 `danger-full-access`。已有项目不会自动升级；网络通常仍可用，这不是完整系统沙箱。
 - 审查包、结果和日志可能含代码、prompt 与 Worker 输出；只在本地查看，不要整份转发到邮件或聊天。一次性令牌不写进请求、邮件转发内容或聊天，也不要改名为其他字段绕过保护。
+- `.muserquest` 及其状态子目录、事件/日志/沙箱状态文件若是符号链接或其他非普通对象，命令会拒绝使用，不会跟随写入项目外。
+- Git 状态或 diff 失败、缺少任务起始提交或分支时，改动计算 fail closed：任务标记为失败，审查/合并拒绝，不再回退到只看未提交改动或把错误当成空改动。
 - Agent 权限保持最小化；不要默认开启全盘访问或危险全权限模式。
 
 ---

@@ -1043,7 +1043,9 @@ func TestProjectStateIgnoreProtectsOlderProjects(t *testing.T) {
 	if err := os.Remove(nestedIgnore); err != nil {
 		t.Fatalf("remove nested ignore: %v", err)
 	}
-	ensureProjectDirs(project)
+	if _, err := ensureProjectDirs(project); err != nil {
+		t.Fatal(err)
+	}
 	if !fileExists(nestedIgnore) {
 		t.Fatal("state .gitignore was not restored for an older project")
 	}

@@ -40,7 +40,7 @@ func loadPMAuthRecord(project string) (jsonMap, bool) {
 
 func savePMAuthHash(project, token string) error {
 	if token == "" {
-		return errors.New("PM 认证令牌不能为空")
+		return errors.New(tr("PM 认证令牌不能为空"))
 	}
 	if err := os.MkdirAll(pmAuthDir(), 0o700); err != nil {
 		return err
@@ -85,46 +85,46 @@ func ensurePMAuthOnInit(project string, rotate bool) (token string, generated bo
 func verifyPMAuth(project, token string) error {
 	record, ok := loadPMAuthRecord(project)
 	if !ok {
-		return fmt.Errorf("项目尚未配置 PM 认证令牌；请先运行 muserquest pm token %s", absPath(project))
+		return fmt.Errorf(tr("项目尚未配置 PM 认证令牌；请先运行 muserquest pm token %s"), absPath(project))
 	}
 	expected := getString(record, "hash", "")
 	if expected == "" {
-		return errors.New("PM 认证记录损坏；请运行 muserquest pm token <project> 重新生成")
+		return errors.New(tr("PM 认证记录损坏；请运行 muserquest pm token <project> 重新生成"))
 	}
 	if token == "" {
-		return errors.New("PM 请求缺少 auth 令牌")
+		return errors.New(tr("PM 请求缺少 auth 令牌"))
 	}
 	if len(token) > 512 {
-		return errors.New("PM 请求认证失败")
+		return errors.New(tr("PM 请求认证失败"))
 	}
 	actual := hashPMAuthToken(token)
 	if subtle.ConstantTimeCompare([]byte(expected), []byte(actual)) != 1 {
-		return errors.New("PM 请求认证失败")
+		return errors.New(tr("PM 请求认证失败"))
 	}
 	return nil
 }
 
 func printPMAuthToken(project, token string) {
-	fmt.Println("PM 请求认证令牌（只显示这一次；再次生成会立即轮换旧令牌）：")
+	fmt.Println(tr("PM 请求认证令牌（只显示这一次；再次生成会立即轮换旧令牌）："))
 	fmt.Println(token)
-	fmt.Println("请把令牌交给项目侧聊；每个 PM 请求顶层需要包含 \"auth\": \"<token>\"。")
-	fmt.Println("不要写入仓库、任务、审查 note、日志或聊天记录；丢失后运行：")
+	fmt.Println(tr("请把令牌交给项目侧聊；每个 PM 请求顶层需要包含 \"auth\": \"<token>\"。"))
+	fmt.Println(tr("不要写入仓库、任务、审查 note、日志或聊天记录；丢失后运行："))
 	fmt.Printf("  muserquest pm token %s\n", project)
 }
 
 func cmdPMToken(project string) int {
 	project = absPath(project)
 	if info, err := os.Stat(project); err != nil || !info.IsDir() {
-		fmt.Println("项目目录不存在：", project)
+		fmt.Println(tr("项目目录不存在："), project)
 		return 1
 	}
 	if !isRegisteredProject(project) {
-		fmt.Println("项目尚未注册；请先运行 muserquest init，再生成 PM 认证令牌。")
+		fmt.Println(tr("项目尚未注册；请先运行 muserquest init，再生成 PM 认证令牌。"))
 		return 1
 	}
 	token, err := rotatePMAuthToken(project)
 	if err != nil {
-		fmt.Println("生成 PM 认证令牌失败：", err)
+		fmt.Println(tr("生成 PM 认证令牌失败："), err)
 		return 1
 	}
 	printPMAuthToken(project, token)
@@ -135,13 +135,13 @@ func cmdPMStatus(project string) int {
 	project = absPath(project)
 	record, ok := loadPMAuthRecord(project)
 	if !ok {
-		fmt.Println("PM 请求认证：未配置。运行 muserquest pm token <project> 生成令牌。")
+		fmt.Println(tr("PM 请求认证：未配置。运行 muserquest pm token <project> 生成令牌。"))
 		return 1
 	}
-	fmt.Println("PM 请求认证：已启用")
+	fmt.Println(tr("PM 请求认证：已启用"))
 	if createdAt := getString(record, "created_at", ""); createdAt != "" {
-		fmt.Println("创建时间：", createdAt)
+		fmt.Println(tr("创建时间："), createdAt)
 	}
-	fmt.Println("认证记录只保存令牌哈希；原始令牌不会从本地记录中恢复。")
+	fmt.Println(tr("认证记录只保存令牌哈希；原始令牌不会从本地记录中恢复。"))
 	return 0
 }

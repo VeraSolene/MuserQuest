@@ -58,11 +58,20 @@ func pmStatusPath(project string) string {
 	return filepath.Join(pmRoot(project), "status.json")
 }
 
-func ensurePMDirs(project string) {
+func ensurePMDirs(project string) error {
+	if err := ensureStateBase(project); err != nil {
+		return err
+	}
+	if err := ensureStateDir(pmRoot(project), 0o755, true); err != nil {
+		return err
+	}
 	for _, dir := range []string{pmRequestsDir(project), pmProcessingDir(project),
 		pmProcessedDir(project), pmResponsesDir(project), pmReviewsDir(project)} {
-		_ = os.MkdirAll(dir, 0o755)
+		if err := ensureStateDir(dir, 0o755, true); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func recoverPMProcessing(project string) {
@@ -117,7 +126,14 @@ func pmResponse(requestID, action, status, message string, result jsonMap) jsonM
 // invalid fields receives an explicit error response. A request id that
 // already has a response is never executed twice.
 func processPMRequests(project string) int {
-	ensurePMDirs(project)
+	if err := ensurePMDirs(project); err != nil {
+		fmt.Fprintf(os.Stderr, tr("无法准备 PM 状态目录 %s：%v\n"), project, err)
+		return 0
+	}
+	if err := validateProjectStateLayout(project); err != nil {
+		fmt.Fprintf(os.Stderr, tr("无法检查 PM 状态目录 %s：%v\n"), project, err)
+		return 0
+	}
 	recoverPMProcessing(project)
 	processed := 0
 	for _, reqPath := range listTaskFiles(pmRequestsDir(project)) {
@@ -137,9 +153,9 @@ func processPMRequests(project string) int {
 		// them instead of dispatching, approving or merging anything.
 		if isGitTracked(project, filepath.Join(".muserquest", "pm", "requests", base)) {
 			if dest, err := quarantineTrackedStateFile(project, reqPath, "pm-requests"); err == nil {
-				fmt.Fprintln(os.Stderr, stateQuarantineNotice("PM 请求", dest))
+				fmt.Fprintln(os.Stderr, stateQuarantineNotice(tr("PM 请求"), dest))
 			} else {
-				fmt.Fprintf(os.Stderr, "拒绝处理仓库跟踪的 PM 请求 %s（隔离失败：%v）\n", reqPath, err)
+				fmt.Fprintf(os.Stderr, tr("拒绝处理仓库跟踪的 PM 请求 %s（隔离失败：%v）\n"), reqPath, err)
 			}
 			continue
 		}
@@ -174,7 +190,7 @@ func processPMRequests(project string) int {
 		if err := writeJSON(claimPath, raw); err != nil {
 			// Do not leave a claimed file containing the secret behind.
 			_ = os.Remove(claimPath)
-			fmt.Fprintf(os.Stderr, "无法脱敏 PM 请求 %s：%v\n", base, err)
+			fmt.Fprintf(os.Stderr, tr("无法脱敏 PM 请求 %s：%v\n"), base, err)
 			continue
 		}
 		if err := verifyPMAuth(project, auth); err != nil {
@@ -208,11 +224,11 @@ func processPMRequests(project string) int {
 
 func handlePMRequest(project, requestID, action string, raw jsonMap) (jsonMap, error) {
 	if contentID := getString(raw, "request_id", ""); contentID != requestID {
-		return nil, fmt.Errorf("request_id 缺失或与文件名不一致（应为 %s）", requestID)
+		return nil, fmt.Errorf(tr("request_id 缺失或与文件名不一致（应为 %s）"), requestID)
 	}
 	if v, exists := raw["api_version"]; exists {
 		if n, ok := toInt(v); !ok || n != pmAPIVersion {
-			return nil, fmt.Errorf("api_version 必须是 %d", pmAPIVersion)
+			return nil, fmt.Errorf(tr("api_version 必须是 %d"), pmAPIVersion)
 		}
 	}
 	switch action {
@@ -225,9 +241,9 @@ func handlePMRequest(project, requestID, action string, raw jsonMap) (jsonMap, e
 	case "cancel":
 		return pmCancel(project, raw)
 	case "":
-		return nil, fmt.Errorf("缺少 action（支持 dispatch/review/merge/cancel）")
+		return nil, fmt.Errorf(tr("缺少 action（支持 dispatch/review/merge/cancel）"))
 	default:
-		return nil, fmt.Errorf("未知 action：%s（支持 dispatch/review/merge/cancel）", action)
+		return nil, fmt.Errorf(tr("未知 action：%s（支持 dispatch/review/merge/cancel）"), action)
 	}
 }
 
@@ -241,7 +257,7 @@ var pmTaskFields = []string{
 func pmDispatch(project, requestID string, raw jsonMap) (jsonMap, error) {
 	rawTasks, ok := raw["tasks"].([]any)
 	if !ok || len(rawTasks) == 0 {
-		return nil, fmt.Errorf("dispatch 需要非空 tasks 数组")
+		return nil, fmt.Errorf(tr("dispatch 需要非空 tasks 数组"))
 	}
 	var tasks []jsonMap
 	extraDeps := map[string][]string{}
@@ -249,10 +265,10 @@ func pmDispatch(project, requestID string, raw jsonMap) (jsonMap, error) {
 	for idx, item := range rawTasks {
 		itemMap, ok := item.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("tasks[%d] 必须是对象", idx)
+			return nil, fmt.Errorf(tr("tasks[%d] 必须是对象"), idx)
 		}
 		if getString(itemMap, "id", "") == "" {
-			return nil, fmt.Errorf("tasks[%d] 缺少 id（PM 派工必须显式指定稳定任务 id）", idx)
+			return nil, fmt.Errorf(tr("tasks[%d] 缺少 id（PM 派工必须显式指定稳定任务 id）"), idx)
 		}
 		filtered := jsonMap{}
 		for field := range itemMap {
@@ -264,7 +280,7 @@ func pmDispatch(project, requestID string, raw jsonMap) (jsonMap, error) {
 				}
 			}
 			if !allowed {
-				return nil, fmt.Errorf("tasks[%d] 包含不允许的字段：%s", idx, field)
+				return nil, fmt.Errorf(tr("tasks[%d] 包含不允许的字段：%s"), idx, field)
 			}
 		}
 		for _, field := range pmTaskFields {
@@ -278,7 +294,7 @@ func pmDispatch(project, requestID string, raw jsonMap) (jsonMap, error) {
 		}
 		id := task["id"].(string)
 		if seen[id] || taskStatusOf(project, id) != "" {
-			return nil, fmt.Errorf("任务 id 已存在：%s", id)
+			return nil, fmt.Errorf(tr("任务 id 已存在：%s"), id)
 		}
 		seen[id] = true
 		task["created_at"] = now()
@@ -295,14 +311,17 @@ func pmDispatch(project, requestID string, raw jsonMap) (jsonMap, error) {
 		deps, _ := toStringSlice(task["depends_on"])
 		for _, dep := range deps {
 			if _, exists := graph[dep]; !exists {
-				return nil, fmt.Errorf("任务 %s 的依赖不存在：%s", id, dep)
+				return nil, fmt.Errorf(tr("任务 %s 的依赖不存在：%s"), id, dep)
 			}
 		}
 		if graphHasCycle(graph, id) {
-			return nil, fmt.Errorf("任务 %s 的依赖存在循环", id)
+			return nil, fmt.Errorf(tr("任务 %s 的依赖存在循环"), id)
 		}
 	}
-	dirs := ensureProjectDirs(project)
+	dirs, err := ensureProjectDirs(project)
+	if err != nil {
+		return nil, fmt.Errorf(tr("项目状态目录不安全，拒绝派工：%w"), err)
+	}
 	var written []string
 	for _, task := range tasks {
 		path := filepath.Join(dirs.queue, task["id"].(string)+".json")
@@ -332,7 +351,7 @@ func pmDispatch(project, requestID string, raw jsonMap) (jsonMap, error) {
 func pmReview(project string, raw jsonMap) (jsonMap, error) {
 	id := getString(raw, "task_id", "")
 	if !validTaskID(id) {
-		return nil, fmt.Errorf("task_id 缺失或格式不合法")
+		return nil, fmt.Errorf(tr("task_id 缺失或格式不合法"))
 	}
 	decision := strings.ToLower(getString(raw, "decision", ""))
 	opts := reviewOptions{
@@ -345,17 +364,17 @@ func pmReview(project string, raw jsonMap) (jsonMap, error) {
 	case "reject", "rejected":
 		opts.reject = true
 	default:
-		return nil, fmt.Errorf("decision 必须是 approve 或 reject")
+		return nil, fmt.Errorf(tr("decision 必须是 approve 或 reject"))
 	}
 	if rework, _ := raw["rework"].(bool); rework {
 		if !opts.reject {
-			return nil, fmt.Errorf("rework 只能与 reject 一起使用")
+			return nil, fmt.Errorf(tr("rework 只能与 reject 一起使用"))
 		}
 		opts.rework = true
 	}
 	mergeAfterApprove, _ := raw["merge"].(bool)
 	if mergeAfterApprove && !opts.approve {
-		return nil, fmt.Errorf("merge 只能与 approve 一起使用")
+		return nil, fmt.Errorf(tr("merge 只能与 approve 一起使用"))
 	}
 	cleanup, _ := raw["cleanup"].(bool)
 	outcome, err := applyReview(project, id, opts)
@@ -384,7 +403,7 @@ func pmReview(project string, raw jsonMap) (jsonMap, error) {
 func pmMerge(project string, raw jsonMap) (jsonMap, error) {
 	id := getString(raw, "task_id", "")
 	if !validTaskID(id) {
-		return nil, fmt.Errorf("task_id 缺失或格式不合法")
+		return nil, fmt.Errorf(tr("task_id 缺失或格式不合法"))
 	}
 	cleanup, _ := raw["cleanup"].(bool)
 	out, err := mergeTask(project, id, cleanup)
@@ -400,7 +419,7 @@ func pmMerge(project string, raw jsonMap) (jsonMap, error) {
 func pmCancel(project string, raw jsonMap) (jsonMap, error) {
 	id := getString(raw, "task_id", "")
 	if !validTaskID(id) {
-		return nil, fmt.Errorf("task_id 缺失或格式不合法")
+		return nil, fmt.Errorf(tr("task_id 缺失或格式不合法"))
 	}
 	outcome, err := cancelTask(project, id)
 	if err != nil {
@@ -412,7 +431,12 @@ func pmCancel(project string, raw jsonMap) (jsonMap, error) {
 // writePMStatus refreshes the manager-readable project snapshot. It
 // never includes prompts, tokens, credentials or raw logs.
 func writePMStatus(project string) {
-	ensurePMDirs(project)
+	if err := ensurePMDirs(project); err != nil {
+		return
+	}
+	if err := validateProjectStateLayout(project); err != nil {
+		return
+	}
 	views := map[string]jsonMap{}
 	for _, source := range []struct {
 		dir, kind string
@@ -537,7 +561,12 @@ func writeReviewPacket(project string, task jsonMap, result taskResult) {
 		return
 	}
 	dirs := dirsFor(project)
-	ensurePMDirs(project)
+	if err := ensurePMDirs(project); err != nil {
+		return
+	}
+	if err := validateProjectStateLayout(project); err != nil {
+		return
+	}
 	packet := jsonMap{
 		"api_version":         pmAPIVersion,
 		"task_id":             id,

@@ -77,6 +77,24 @@ muserquest service install
 muserquest service status
 ```
 
+## CLI language
+
+The CLI is bilingual. Chinese remains the default; English is opt-in:
+
+```bash
+MUSERQUEST_LANG=en muserquest doctor
+```
+
+Use `MUSERQUEST_LANG=auto` to follow `LC_ALL`/`LC_MESSAGES`/`LANG`, or set a persistent value in `~/.muserquest/config.json`:
+
+```json
+{ "language": "en" }
+```
+
+The environment variable overrides the config. Help, errors, status messages, prompts, generated notifications and new project templates are translated; stored task/result/PM files are not rewritten retroactively, and identifiers such as `queued`, `needs_review`, `dispatch` and `review` remain unchanged.
+
+Background Bridge services do not inherit the current shell's environment variables; set `"language": "en"` in the global config if the service itself should use English.
+
 ## Quick start
 
 ```bash
@@ -111,11 +129,11 @@ muserquest models ~/muserquest/projects/MyApp
 muserquest cost ~/muserquest/projects/MyApp
 ```
 
-See the [tutorial](docs/TUTORIAL.md) and [PM Coordinator protocol](docs/PM_PROTOCOL.md) for the full command set, task schema and file protocol.
+See the [English tutorial](docs/TUTORIAL.en.md), [Chinese tutorial](docs/TUTORIAL.md), [English PM Coordinator protocol](docs/PM_PROTOCOL.en.md) and [Chinese PM protocol](docs/PM_PROTOCOL.md) for the complete command set, task schema, isolation and language behavior.
 
 ## Project side chat
 
-Project initialization creates `.muserquest/pm/`. After the workspace is authorized, a project side chat can follow the [Muse project side chat skill](skills/muserquest/SKILL.md) and write JSON requests to `pm/requests/`:
+Project initialization creates `.muserquest/pm/`. After the workspace is authorized, a project side chat can follow the [English project side chat skill](skills/muserquest/SKILL.en.md) (Chinese: [SKILL.md](skills/muserquest/SKILL.md)) and write JSON requests to `pm/requests/`:
 
 - `dispatch`: create tasks
 - `review`: approve, reject or request rework; approval can also request a merge
@@ -132,19 +150,25 @@ Bridge validates authentication, state machine, scope and code fingerprint, then
 - Existing `.muserquest` state in an unregistered directory is quarantined as a whole; queue tasks and PM requests tracked by Git are quarantined and never executed. Tracked project `agent_commands` / `worker_sandbox` / `worker_sandbox_command` are ignored.
 - `forbidden` is prompt text only and is not enforced; use `allowed_paths` for hard limits.
 - New projects default to `worker_sandbox=required`: macOS runs all Workers under `sandbox-exec`; Linux uses `bubblewrap`; Windows and other platforms require `worker_sandbox_command` (a container/VM wrapper). Existing projects keep their prior default and can opt in by setting `required`.
-- macOS strict isolation blocks writes to the project root, other registered projects, `MUSERQUEST_HOME`, shell startup files, `~/.local/bin` and LaunchAgents; it blocks reads of project state (except the current worktree and its private Git directory), other registered projects, `MUSERQUEST_HOME` and common credential directories. Codex's internal `workspace-write` sandbox is replaced by the outer profile; network and reads/writes elsewhere remain open.
+- macOS strict isolation blocks writes to the project root, other registered projects, `MUSERQUEST_HOME`, shell startup files, `~/.local/bin` and LaunchAgents; it blocks reads of project state (except the current worktree and its private Git directory), other registered projects, `MUSERQUEST_HOME` and common credential directories. When outer isolation is active it is the sole sandbox policy for Codex: Codex's own read-only/workspace-write sandbox is disabled (including explicit `--sandbox=...`, `-s=...` forms and a missing flag), and app-server receives `danger-full-access`; an explicit bypass flag is respected. Network and reads/writes elsewhere remain open unless an external wrapper restricts them.
 - Linux `bubblewrap` starts with a read-only root, makes only the worktree, private Git directory and necessary Worker state directories writable, and hides MuserQuest state, other projects and common credential directories. The behavior of an external isolation command is the responsibility of the user-provided container/VM wrapper.
 - Task files, acceptance commands and PM requests are local code-execution authority. PM requests now require per-project token authentication; the user gives the token to the project side chat and Bridge stores only its hash. Workers without strict isolation may still read project files, so strict isolation and request authentication must be used together. Only run trusted tasks and never put tokens, passwords or private keys into repositories, tasks, logs or public chat.
 - Strict isolation is not a complete system sandbox: network access is generally still available, and existing projects using `worker_sandbox=auto` are not automatically upgraded to strict isolation. Use a container, VM or separate system account for untrusted code.
-- The installer's SHA256 checksums and binaries come from the same release source. They verify download consistency only; releases currently have no independent signature.
+- `.muserquest`, its state subdirectories, and event/log/sandbox state files are rejected when they are symlinks or other non-regular objects, so state writes cannot follow them outside the project. Git status/diff failures mark a task failed and block review/merge; failures no longer fall back to an empty change set.
+- Future release assets are built with GitHub artifact attestations (Sigstore build provenance), verifiable with `gh attestation verify <file> --repo VeraSolene/MuserQuest`. The installer's SHA256 checksums and binaries come from the same release workflow; they verify download consistency only and do not replace provenance. Apple Developer ID and Windows code signing are still not enabled.
 
 ## Documentation
 
-- [Tutorial](docs/TUTORIAL.md)
-- [PM Coordinator file protocol](docs/PM_PROTOCOL.md)
-- [Development workflow](docs/WORKFLOW.md)
-- [Native Worker monitoring interfaces](docs/WORKER_MONITORING.md)
-- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
+- [English tutorial](docs/TUTORIAL.en.md)
+- [English PM Coordinator file protocol](docs/PM_PROTOCOL.en.md)
+- [English security policy](SECURITY.en.md)
+- [Chinese tutorial](docs/TUTORIAL.md)
+- [Chinese PM Coordinator file protocol](docs/PM_PROTOCOL.md)
+- [English development workflow](docs/WORKFLOW.en.md)
+- [English Worker monitoring interfaces](docs/WORKER_MONITORING.en.md)
+- [Chinese development workflow](docs/WORKFLOW.md)
+- [Chinese Worker monitoring interfaces](docs/WORKER_MONITORING.md)
+- [Contributing](CONTRIBUTING.md) · [Security (English)](SECURITY.en.md) · [Security (Chinese)](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ## License
 

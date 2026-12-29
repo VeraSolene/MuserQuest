@@ -30,7 +30,16 @@ func isGitTracked(project, rel string) bool {
 	}
 	rel = filepath.ToSlash(rel)
 	p := git(project, 30*time.Second, "ls-files", "--error-unmatch", "--", rel)
-	return p.code == 0
+	if p.code == 0 {
+		return true
+	}
+	if p.err == nil && p.code == 1 {
+		// git uses exit status 1 for "path is not in the index".
+		return false
+	}
+	// Any other failure is ambiguous. Fail closed: treat the path as
+	// repository-controlled rather than executing it or trusting config.
+	return true
 }
 
 func projectConfigTracked(project string) bool {
@@ -60,7 +69,9 @@ func quarantineImportedState(project string, trust bool) (string, error) {
 	if err := os.Rename(base, dest); err != nil {
 		return "", err
 	}
-	_ = os.Chmod(dest, 0o700)
+	if info, err := os.Lstat(dest); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+		_ = os.Chmod(dest, 0o700)
+	}
 	writeQuarantineIgnore(dest)
 	return dest, nil
 }
@@ -77,7 +88,7 @@ func uniqueProjectSibling(project, prefix string) (string, error) {
 			return candidate, nil
 		}
 	}
-	return "", fmt.Errorf("无法为隔离目录生成唯一名称")
+	return "", fmt.Errorf(tr("无法为隔离目录生成唯一名称"))
 }
 
 // quarantineTrackedStateFile moves one repository-controlled runtime file
@@ -112,7 +123,7 @@ func quarantineTrackedStateFile(project, path, kind string) (string, error) {
 }
 
 func stateQuarantineNotice(kind, dest string) string {
-	return fmt.Sprintf("已隔离仓库跟踪的%s：%s（不会执行）", kind, dest)
+	return fmt.Sprintf(tr("已隔离仓库跟踪的%s：%s（不会执行）"), kind, dest)
 }
 
 // writeQuarantineIgnore keeps quarantined content out of Git even for

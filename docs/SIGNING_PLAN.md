@@ -1,6 +1,6 @@
 # MuserQuest 签名方案
 
-状态：2026-12-28 已决定不做面向用户的预编译包下载，改走官网一键安装脚本，用户无需签名即可使用；签名降为后续可选增强。背景：v0.3.0 未签名二进制已被 macOS Gatekeeper 实机拦截，需手动放行；Windows 未实测，预计有 SmartScreen 提示。
+状态：2026-12-29 更新：Release 工作流已接入 GitHub artifact attestations（Sigstore 构建来源证明）。2026-12-28 已决定不做面向用户的预编译包下载，改走官网一键安装脚本，用户无需签名即可使用；Apple/Windows 代码签名仍降为后续可选增强。背景：v0.3.0 未签名二进制已被 macOS Gatekeeper 实机拦截，需手动放行；Windows 未实测，预计有 SmartScreen 提示。
 
 ## 0. 已决定方案：一键安装脚本
 
@@ -56,3 +56,14 @@
 
 - SignPath 需要公开仓库和已有发布版本，所以顺序是：先建 GitHub 仓库并发布 v0.3.x 预览版 → 申请 SignPath → 后续版本带签名。
 - Apple Developer 注册需要双重认证的 Apple 账户和付款方式，由 Vera 本人在官方页面办理；证书私钥保存在她的 Mac 钥匙串，签名在本机或 CI 中用安全存储的证书完成，私钥不进仓库、不发聊天。
+
+## 7. 已接入：GitHub 构建来源证明
+
+- `.github/workflows/release.yml` 在构建完 Release 资产后运行 `actions/attest-build-provenance`，对 `dist/*` 中当前版本的二进制、压缩包和校验和文件生成 GitHub artifact attestation。证明绑定 GitHub Actions 工作流、仓库、提交和构建环境，并由 GitHub 的 OIDC/Sigstore 服务记录。
+- 用户可用 GitHub CLI 独立核对：
+
+  ```bash
+  gh attestation verify <下载的文件> --repo VeraSolene/MuserQuest
+  ```
+
+- 这是构建来源证明，不是 Apple Developer ID 公证或 Windows Authenticode 代码签名；操作系统层面的 Gatekeeper/SmartScreen 提示仍可能存在。安装脚本仍以同源 SHA256 校验下载一致性，不要求用户安装 GitHub CLI。

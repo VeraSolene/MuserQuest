@@ -77,6 +77,24 @@ muserquest service install
 muserquest service status
 ```
 
+## CLI 语言
+
+CLI 支持中英双语，中文仍是默认语言；英文为显式选择：
+
+```bash
+MUSERQUEST_LANG=en muserquest doctor
+```
+
+`MUSERQUEST_LANG=auto` 会跟随 `LC_ALL`/`LC_MESSAGES`/`LANG`；也可以在全局 `~/.muserquest/config.json` 中持久设置：
+
+```json
+{ "language": "en" }
+```
+
+环境变量优先于全局配置。帮助、错误、状态输出、提示、生成的邮件/通知和新项目模板会按当前语言输出；已保存的任务、结果和 PM 文件不会被追溯改写，`queued`、`needs_review`、`dispatch`、`review` 等状态或动作标识保持不变。
+
+后台 Bridge 服务不会继承当前 shell 的环境变量；需要服务本身使用英文时，请在全局 `config.json` 中设置 `"language": "en"`。
+
 ## 快速开始
 
 ```bash
@@ -111,11 +129,11 @@ muserquest models ~/muserquest/projects/MyApp
 muserquest cost ~/muserquest/projects/MyApp
 ```
 
-完整命令、任务格式和 PM 文件协议见 [教程](docs/TUTORIAL.md) 与 [PM Coordinator 协议](docs/PM_PROTOCOL.md)。
+完整命令、任务格式和 PM 文件协议见 [中文教程](docs/TUTORIAL.md)、[English tutorial](docs/TUTORIAL.en.md)、[中文 PM 协议](docs/PM_PROTOCOL.md) 与 [English PM protocol](docs/PM_PROTOCOL.en.md)。
 
 ## 项目侧聊
 
-项目初始化会创建 `.muserquest/pm/`。授权工作目录后，项目侧聊可以按 [Muse 项目侧聊技能](skills/muserquest/SKILL.md) 向 `pm/requests/` 写入 JSON 请求：
+项目初始化会创建 `.muserquest/pm/`。授权工作目录后，项目侧聊可以按 [Muse 项目侧聊技能](skills/muserquest/SKILL.md)（[English skill](skills/muserquest/SKILL.en.md)）向 `pm/requests/` 写入 JSON 请求：
 
 - `dispatch`：派工
 - `review`：批准、拒绝或自动返工；批准时可同时请求合并
@@ -132,18 +150,22 @@ Bridge 负责校验认证、状态机、范围和代码指纹，并生成 `statu
 - 未注册目录里已有的 `.muserquest` 默认整体隔离；仓库通过 Git 跟踪的队列任务和 PM 请求会被隔离且不会执行。被跟踪的项目 `agent_commands` / `worker_sandbox` / `worker_sandbox_command` 不生效。
 - `forbidden` 只写入 Worker prompt，不会被强制拦截；需要强制限制时使用 `allowed_paths`。
 - 新项目默认 `worker_sandbox=required`：macOS 所有 Worker 使用 `sandbox-exec`；Linux 使用 `bubblewrap`；Windows 和其他平台必须配置 `worker_sandbox_command`（容器/VM 包装器）。已有项目保留原有默认值，可手动改为 `required`。
-- macOS 的严格隔离阻止写入项目根、其他已注册项目、`MUSERQUEST_HOME`、shell 启动文件、`~/.local/bin` 和 LaunchAgents；阻止读取项目状态（当前 worktree 与其私有 Git 目录除外）、其他已注册项目、`MUSERQUEST_HOME` 和常见本机凭据目录。Codex 的内部 `workspace-write` 沙箱由外层替代；网络和其他路径的读写仍开放。
+- macOS 的严格隔离阻止写入项目根、其他已注册项目、`MUSERQUEST_HOME`、shell 启动文件、`~/.local/bin` 和 LaunchAgents；阻止读取项目状态（当前 worktree 与其私有 Git 目录除外）、其他已注册项目、`MUSERQUEST_HOME` 和常见本机凭据目录。外层隔离启用时，MuserQuest 的外层策略是 Codex 的唯一沙箱策略：Codex 自己的 read-only/workspace-write 沙箱会被关闭（包括 `--sandbox=...`、`-s=...` 显式形式和缺省情况），app-server 使用 `danger-full-access`；显式 bypass 参数会被尊重。网络和其他路径的读写仍开放，除非外部包装器另行限制。
 - Linux `bubblewrap` 以只读根挂载启动，仅工作树、私有 Git 目录和必要的 Worker 状态目录可写，并隐藏 MuserQuest 状态、其他项目和常见凭据目录。外部隔离命令的行为由用户提供的容器/VM 包装器负责。
 - 任务文件、验收命令和 PM 请求都等同于本机代码执行权限。PM 请求现在需要项目令牌认证；令牌由用户交给项目侧聊，Bridge 只保存哈希。未启用严格隔离的 Worker 仍可能读取项目文件，因此严格隔离与请求认证需要同时使用。只运行来源可信的任务，不要把令牌、密码、私钥写入仓库、任务、日志或公开聊天。
 - 严格隔离不是完整系统沙箱：网络一般仍可用；`worker_sandbox=auto` 的旧项目不会自动升级为严格隔离。处理不受信任的代码时，请使用容器、虚拟机或独立系统账号。
-- 安装脚本的 SHA256 校验和与二进制来自同一发布源，只用于校验下载一致性；当前发布物没有独立签名。
+- `.muserquest` 及其状态子目录、事件/日志/沙箱状态文件如果是符号链接或其他非普通对象，命令会拒绝使用，不会跟随写入项目外；Git 状态或 diff 失败时任务标记为失败，审查与合并也会拒绝，不再把失败回退成“没有改动”。
+- 后续 Release 的资产会在 GitHub Actions 中生成构建来源证明（Sigstore/GitHub artifact attestations），可用 `gh attestation verify <文件> --repo VeraSolene/MuserQuest` 校验。安装脚本的 SHA256 校验和与二进制来自同一发布流程，只校验下载一致性，不能替代来源证明；Apple Developer ID 和 Windows 代码签名仍未启用。
 
 ## 文档
 
-- [完整教程](docs/TUTORIAL.md)
-- [PM Coordinator 文件协议](docs/PM_PROTOCOL.md)
-- [开发流程](docs/WORKFLOW.md)
-- [Worker 原生监控接口](docs/WORKER_MONITORING.md)
+- [完整中文教程](docs/TUTORIAL.md)
+- [English tutorial](docs/TUTORIAL.en.md)
+- [中文 PM Coordinator 文件协议](docs/PM_PROTOCOL.md)
+- [English PM Coordinator protocol](docs/PM_PROTOCOL.en.md)
+- [English security policy](SECURITY.en.md)
+- [中文开发流程](docs/WORKFLOW.md) · [English workflow](docs/WORKFLOW.en.md)
+- [中文 Worker 监控接口](docs/WORKER_MONITORING.md) · [English monitoring](docs/WORKER_MONITORING.en.md)
 - [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [更新日志](CHANGELOG.md)
 
 ## License
