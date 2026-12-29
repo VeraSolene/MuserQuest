@@ -4,7 +4,7 @@
 
 > MuserQuest 是一套跨平台智能体协作工作流，支持 **Windows、Linux、macOS**。
 >
-> 核心理念：用户只和 MuserQuest交谈；MuserQuest 负责可行性、需求、UI/UX、计划、任务拆分、模型路由和审查；用户自选的 CLI 型 Worker（Codex / Claude / Gemini / OpenCode，桌面端内置二进制自动检测），在独立 Git 分支和 worktree 中完成任务。
+> 核心理念：用户只和 MuserQuest 交谈；MuserQuest 负责可行性、需求、UI/UX、计划、任务拆分、模型路由和审查；用户选择的 CLI Worker（Codex CLI、Claude Code、Gemini CLI、OpenCode）在独立 Git 分支和 worktree 中完成任务。
 
 ---
 
@@ -81,7 +81,7 @@ Bridge 是本地桥接程序，负责：
 - 原子认领任务，避免重复执行
 - 限制并行 Worker 数量，默认最多 2 个
 - 为每个任务创建 `muserquest/<task-id>-<name>` 分支和独立 worktree
-- 按任务指定的 Worker、模型和推理档位启动 CLI Worker（桌面端内置二进制自动检测）
+- 按任务指定的 Worker、模型和推理档位启动 CLI Worker
 - 运行验收命令
 - 把结果写入 `.muserquest/results/`，日志写入 `.muserquest/logs/`
 
@@ -103,16 +103,12 @@ PM Coordinator 是 Bridge 内的项目级文件协议。项目侧聊（例如被
 
 ### 3.2 必需依赖
 
-MuserQuest 本身是单文件程序，**不需要预装 Go、Python 或其他运行时**，用官网一键安装脚本一条命令即可，脚本会自动识别平台、下载对应二进制并校验 SHA256。
+用官网一键安装脚本一条命令即可，脚本会自动识别平台、下载对应二进制并校验 SHA256。
 
 - Git（唯一必需的外部依赖，worktree 隔离靠它；未安装时安装脚本会给出官方安装引导）
-- 一个执行 Worker（见第 5 章选择表）：CLI 型，Codex/Claude 装桌面端即可，其余安装并登录对应 CLI
+- 一个执行 Worker（见第 5 章）：Codex CLI、Claude Code、Gemini CLI 或 OpenCode，安装并登录对应 CLI
 
 纯本地运行：项目状态是本地 JSON + Git，不需要任何代码托管账号。
-
-### 3.3 可选依赖
-
-- Codex/Claude 桌面端：装了即可作为 Worker 使用（自动检测内置二进制），也适合手动查看和交互
 
 > 安全提醒：不要把密码、Token 发到聊天、任务文件、日志或 Git 仓库。只使用官方登录和授权流程。
 
@@ -120,7 +116,7 @@ MuserQuest 本身是单文件程序，**不需要预装 Go、Python 或其他运
 
 ## 4. 安装 MuserQuest
 
-官网一键安装脚本是首选路径：一条命令完成下载、SHA256 校验和安装，不需要 Go 或 Python 环境。
+官网一键安装脚本是首选路径：一条命令完成下载、SHA256 校验和安装。
 
 安装脚本会创建顶层工作目录 `~/muserquest`（可用 `MUSERQUEST_WORKSPACE` 覆盖）；全新或空目录同时创建 `projects/`，已有目录内容不会被覆盖。安装末尾会显示 Muse 授权目录步骤：打开 Muse 的 `Settings → File system access → Allowed folders → Add folder`，选择 `~/muserquest`。macOS 交互安装可选择立即打开 Muse 完成该步骤；`--yes`/非交互模式只打印指引，不会修改 Muse 设置；`MUSERQUEST_SKIP_MUSE_AUTH=1` 可跳过本次引导。实际授权仍需在 Muse 的目录选择器中由用户确认。
 
@@ -207,7 +203,7 @@ MuserQuest 环境检查（https://muser.quest）
 ✓ Git：git version ...
 可用 Worker（muserquest setup --agent <名称> 选择）：
   ✓ codex     Codex CLI        CLI：codex-cli ... ← 当前默认
-  ✓ claude    Claude Code      桌面端内置：...（/Applications/Claude.app/...）
+  ✓ claude    Claude Code      CLI：claude-code ...
   ○ gemini    Gemini CLI       未安装
   ○ opencode  OpenCode         未安装
 Bridge：可用
@@ -226,8 +222,8 @@ Worker 只支持 CLI 型，用户自己选；MuserQuest 本体只依赖 Git，�
 
 | Worker | 需要什么 | 适合场景 |
 |---|---|---|
-| `codex` | Codex / ChatGPT 桌面端或 Codex CLI（登录）；缺失时自动安装 | 自动派工、档位路由 |
-| `claude` | Claude 桌面端或 Claude Code（登录）；缺失时自动安装 | 已有 Claude 订阅 |
+| `codex` | Codex CLI（登录）；缺失时自动安装 | 自动派工、档位路由 |
+| `claude` | Claude Code（登录）；缺失时自动安装 | 已有 Claude 订阅 |
 | `gemini` | Gemini CLI（登录）；缺失时自动安装 | 已有 Gemini 账号 |
 | `opencode` | OpenCode（配置供应商）；缺失时自动安装 | 一个入口接 DeepSeek/GLM/Kimi/Qwen 等多家模型 |
 | 自定义 | 全局或项目 config 的 `agent_commands`（不自动安装） | 自有编码 Agent CLI |
@@ -244,13 +240,7 @@ muserquest setup --agent opencode
 muserquest doctor           # 查看每个 Worker 是否就绪及来源
 ```
 
-### 5.1 桌面端也算支持（Codex / Claude）
-
-装了 Codex/ChatGPT 桌面端或 Claude 桌面端的用户，无需再装 CLI：桌面端包内带 CLI 二进制，只是没放进 PATH，MuserQuest 会自动检测。检测顺序：PATH 中的 CLI 优先，其次官方用户级安装目录（如 `~/.local/bin`、`~/.opencode/bin`），其次桌面端内置路径；`muserquest doctor` 会显示每个 Worker 的来源（CLI / 桌面端内置 / 未安装）。如果都找不到，且在创建项目或 `setup` 时选择了该 Worker，MuserQuest 会自动安装 CLI。
-
-注意：桌面端内部目录布局未公开，可能随版本变化。若 doctor 显示未安装但你装了桌面端，按各厂商官方文档安装 CLI 即可（同一账号/订阅），不要把密码发到聊天里，只走官方登录流程。
-
-### 5.2 自定义 CLI Worker
+### 5.1 自定义 CLI Worker
 
 在全局 `~/.muserquest/config.json` 或项目 `.muserquest/config.json` 的 `agent_commands` 中配置命令模板（`{model}`/`{effort}`/`{prompt}` 占位符，prompt 无占位符时走 stdin）。全局配置的 Worker 可用于所有项目和 `setup` / `init` 的选择器；项目配置可覆盖全局同名 Worker。例如先全局配置再运行 `muserquest setup --agent <名称>`，或创建项目时直接选择。自定义 CLI 不会被自动安装，模型列表也可能无法自动发现，创建项目时可以选择以往使用过的模型名或手动输入。
 
@@ -803,7 +793,7 @@ muserquest doctor
 muserquest doctor
 ```
 
-装了 Codex/ChatGPT 或 Claude 桌面端的，MuserQuest 会自动检测桌面端内置二进制，doctor 显示「桌面端内置」即表示可用，无需再装 CLI。若显示未安装，在创建项目或 `muserquest setup` 时选择该 Worker，MuserQuest 会自动通过官方渠道安装 CLI；安装完成后仍需按官方流程登录。桌面端内部布局可能随版本变化，检测不到时自动安装或手动安装 CLI 都是可靠回退。
+若 doctor 显示未安装，在创建项目或 `muserquest setup` 时选择该 Worker，MuserQuest 会自动通过官方渠道安装 CLI；安装完成后仍需按官方流程登录。
 
 ### 14.3 Worker 已移除提示
 
