@@ -36,6 +36,10 @@ func TestMain(m *testing.M) {
 func testEnv(t *testing.T) []string {
 	t.Helper()
 	home := filepath.Join(t.TempDir(), "home")
+	// Some PM tests call processPMRequests directly in the test process;
+	// without this the Coordinator would register tasks in the real user
+	// home while child CLI processes use the temporary one.
+	t.Setenv("MUSERQUEST_HOME", home)
 	return append(os.Environ(),
 		"MUSERQUEST_HOME="+home,
 		"MUSERQUEST_NO_AUTO_INSTALL=1",
