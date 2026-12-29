@@ -37,9 +37,9 @@ Every task has an explicit scope, acceptance commands, branch and review record.
 
 | Worker | CLI | Notes |
 |---|---|---|
-| Codex | `codex` | OpenAI Codex CLI; supports automated dispatch and effort levels |
+| Codex CLI | `codex` | OpenAI coding CLI with automated dispatch and effort levels |
 | Claude Code | `claude` | Anthropic Claude Code |
-| Gemini | `gemini` | Google Gemini CLI |
+| Gemini CLI | `gemini` | Google Gemini CLI |
 | OpenCode | `opencode` | Open-source, multi-provider CLI for DeepSeek, GLM, Kimi, Qwen and more |
 
 Workers run as command-line tools and require their own official login. Models are managed by each CLI. Project creation can select a default model from the Worker model catalog, and individual tasks can override the Worker and model.

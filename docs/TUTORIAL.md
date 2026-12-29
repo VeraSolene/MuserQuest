@@ -378,7 +378,7 @@ MuserQuest 会先做可行性分析，而不是直接派工开发。涉及合规
 | Astra High | 高风险、高不确定性、线上事故、数据一致性、安全问题，或低档位连续失败 |
 | xhigh / max / Persistent | 只用于架构攻坚，不进入日常开发 |
 
-不同 Worker 的定位建议：复杂、跨文件、高风险任务优先 CLI 型强模型（Codex/Claude/Gemini）；范围清晰、批量、低成本任务可用 OpenCode 接入的国产模型（DeepSeek/GLM/Kimi/Qwen）。能力随模型版本变化，以实际验收结果为准，不盲目信任低档位。
+不同 Worker 的定位建议：复杂、跨文件、高风险任务优先 CLI 型强模型（Codex CLI / Claude Code / Gemini CLI）；范围清晰、批量、低成本任务可用 OpenCode 接入的国产模型（DeepSeek/GLM/Kimi/Qwen）。能力随模型版本变化，以实际验收结果为准，不盲目信任低档位。
 
 ### 8.2 判断复杂度
 
@@ -785,7 +785,7 @@ Windows PowerShell（运行后关掉 PowerShell 重新打开）：
 muserquest doctor
 ```
 
-### 14.2 Codex / Claude 未安装
+### 14.2 Codex CLI / Claude Code 未安装
 
 运行：
 

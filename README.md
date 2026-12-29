@@ -37,9 +37,9 @@ MuserQuest 是本地优先的编码 Agent 项目管理工作流。你描述目�
 
 | Worker | CLI | 说明 |
 |---|---|---|
-| Codex | `codex` | OpenAI Codex CLI，适合自动化派工与档位路由 |
+| Codex CLI | `codex` | OpenAI 编码 CLI，支持自动化派工与推理档位 |
 | Claude Code | `claude` | Anthropic Claude Code |
-| Gemini | `gemini` | Google Gemini CLI |
+| Gemini CLI | `gemini` | Google Gemini CLI |
 | OpenCode | `opencode` | 开源多模型 CLI；接入 DeepSeek、GLM、Kimi、Qwen 等模型 |
 
 Worker 均以 CLI 方式执行，并需按各自官方流程完成登录。模型由对应 CLI 管理；创建项目时可以从已安装 Worker 的模型目录中选择默认模型，也可以为单个任务覆盖 Worker 和模型。
