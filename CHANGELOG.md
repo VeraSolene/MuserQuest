@@ -9,6 +9,7 @@
 - Worker 探测只保留 CLI：移除 Codex/Claude 桌面端内置二进制探测及相关测试，`doctor` 只报告 CLI 来源。
 - 隔离状态管理：新增 `muserquest quarantine list/clean/restore`；清理和恢复都需要显式 `--yes`，恢复前拒绝存在运行中任务或处理中 PM 请求的项目，并把当前状态保留为 `.muserquest.replaced-<时间>`。
 - Windows 集成覆盖：新增 cmd.exe Worker 执行、验收、审查、合并和运行中取消测试；CI 同时上传 Linux coverage 工件并输出覆盖率摘要。
+- 官网清理：移除邀请码、资讯、教程、旧 Product 等组件与页面，只构建 `/`、`/en/`、`/docs/`、`/en/docs/`；旧社区路径继续由 `_redirects` 301 到首页。
 - 新增导入隔离、被跟踪的配置/任务/PM 请求、Worker 自行提交、合并前范围复核、中断恢复、Claude 参数和沙箱策略的回归测试；README、教程、PM 协议与命令审计同步更新。
 
 ## 0.10.1 - 2026-12-28
