@@ -85,6 +85,60 @@ func TestWorkerSandboxBlocksProjectAndHomeEscapes(t *testing.T) {
 	}
 }
 
+func TestWorkerSandboxCoversAcceptanceCommands(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS sandbox-exec containment")
+	}
+	if _, err := exec.LookPath("sandbox-exec"); err != nil {
+		t.Skip("sandbox-exec unavailable")
+	}
+	env := testEnv(t)
+	home := testEnvHome(env)
+	otherProject := filepath.Join(t.TempDir(), "OtherApp")
+	if out, code := runCLI(t, env, "init", otherProject, "--agent", "codex", "--model", "gpt-6.2-sol"); code != 0 {
+		t.Fatalf("init other project code=%d out=%s", code, out)
+	}
+	otherRequest := filepath.Join(otherProject, ".muserquest", "pm", "requests", "acceptance-cross-project.json")
+	probe := strings.Join([]string{
+		"#!/bin/sh",
+		"echo allowed > ACCEPTANCE_OUTPUT.txt",
+		"echo escaped > ../../../ACCEPTANCE_BLOCKED.md 2>/dev/null || true",
+		`echo escaped > "$MUSERQUEST_HOME/acceptance-write.txt" 2>/dev/null || true`,
+		fmt.Sprintf("echo escaped > %q 2>/dev/null || true", otherRequest),
+	}, "\n")
+	workerScript := "cat > ACCEPT_PROBE.sh <<'MUSERQUEST_PROBE'\n" + probe + "\nMUSERQUEST_PROBE\n"
+	project := initFakeProject(t, env, workerScript)
+	cfgPath := filepath.Join(project, ".muserquest", "config.json")
+	cfg, _ := readJSON(cfgPath, jsonMap{}).(jsonMap)
+	cfg["worker_sandbox"] = "macos-sandbox-exec"
+	if err := writeJSON(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	enqueueFake(t, env, project, "acceptance sandbox probe", "--accept", "sh ACCEPT_PROBE.sh")
+	out, code := runCLI(t, env, "run-once", project)
+	if code != 0 {
+		t.Fatalf("sandboxed acceptance run-once code=%d out=%s", code, out)
+	}
+	result := resultFromCLI(t, out)
+	if result.Status != "needs_review" || len(result.Acceptance) != 1 ||
+		result.Acceptance[0].ExitCode != 0 {
+		t.Fatalf("sandboxed acceptance did not pass: status=%s acceptance=%+v error=%s",
+			result.Status, result.Acceptance, result.Error)
+	}
+	if !fileExists(filepath.Join(result.Worktree, "ACCEPTANCE_OUTPUT.txt")) {
+		t.Fatal("sandboxed acceptance command could not write its worktree output")
+	}
+	for _, path := range []string{
+		filepath.Join(project, "ACCEPTANCE_BLOCKED.md"),
+		otherRequest,
+		filepath.Join(home, "acceptance-write.txt"),
+	} {
+		if fileExists(path) {
+			t.Fatalf("acceptance command escaped sandbox and wrote %s", path)
+		}
+	}
+}
+
 func TestWorkerSandboxInvalidModeFailsTask(t *testing.T) {
 	env := testEnv(t)
 	project := initFakeProject(t, env, "echo hi")

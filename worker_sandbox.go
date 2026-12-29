@@ -1,14 +1,14 @@
 package main
 
-// macOS Worker write containment.
+// macOS Worker and acceptance-command write containment.
 //
-// Workers are collaboration processes, not trusted PM writers. On macOS
-// sandbox-exec can enforce that a Worker may not write to MuserQuest
+// Workers and their acceptance commands are not trusted PM writers. On
+// macOS sandbox-exec can enforce that neither may write to MuserQuest
 // project state, another registered project, or the global MuserQuest
-// home. The Worker keeps normal write access to its worktree and the
-// worktree's private Git dir, and otherwise inherits the user's normal
-// environment. This is targeted containment, not a complete desktop
-// sandbox: non-MuserQuest files outside these roots remain writable.
+// home. Both keep normal write access to the worktree and its private
+// Git dir, and otherwise inherit the user's normal environment. This is
+// targeted containment, not a complete desktop sandbox: non-MuserQuest
+// files outside these roots remain writable.
 
 import (
 	"fmt"

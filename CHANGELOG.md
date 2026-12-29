@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.1 - 2026-12-28
+- 修复验收阶段沙箱缺口：在 macOS `worker_sandbox` 生效时，验收命令现在与 Worker 共享同一份写入隔离，不能再借由 Worker 修改过的测试脚本写入当前项目根、其他已注册项目的 PM 收件箱或 `MUSERQUEST_HOME`。验收仍可在任务 worktree 内写测试输出、使用系统临时目录和读取正常工作区。
+- 新增验收逃逸回归测试，并同步 PM 协议、教程、README、英文 README、命令审计、工作流和 Skill 的说明；本机验证依赖仍为同一隔离配置。
+
 ## 0.10.0 - 2026-12-28
 - macOS Worker 写入隔离：新增项目配置 `worker_sandbox`（默认 `auto`）。在 macOS 上对已验证的 Codex 和 OpenCode 外层启用 `/usr/bin/sandbox-exec`，阻止 Worker 写入当前项目根（当前任务 worktree 与其私有 Git 目录除外）、所有已注册项目目录以及 `MUSERQUEST_HOME`，防止 Worker 直接篡改 PM 收件箱、队列、结果或注册表。`off` 可关闭；其他 Worker/自定义 CLI 可通过 `macos-sandbox-exec` 显式启用。
 - Codex 外部沙箱适配：外层启用时自动关闭 Codex 内层 workspace-write 沙箱（使用外部沙箱模式支持的 `danger-full-access` 语义），并在 `codex app-server` 的 `thread/start` 中同步；避免嵌套 seatbelt 导致文件写入和命令执行失败。OpenCode ACP 无需修改。

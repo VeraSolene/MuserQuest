@@ -33,7 +33,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.10.0"
+const version = "0.10.1"
 
 //go:embed templates/*.md
 var templateFS embed.FS
@@ -337,10 +337,23 @@ func runShellTee(timeout time.Duration, dir, command string, logW io.Writer) cmd
 }
 
 func runShellTeePID(timeout time.Duration, dir, command string, logW io.Writer, onStart func(pid int)) cmdResult {
+	return runShellTeePIDWithSandbox(timeout, dir, command, logW, onStart, nil)
+}
+
+// runShellTeePIDWithSandbox runs an acceptance shell command inside the
+// same write containment as the Worker. Acceptance often executes test
+// scripts modified by the Worker, so it must not be treated as trusted.
+func runShellTeePIDWithSandbox(timeout time.Duration, dir, command string, logW io.Writer,
+	onStart func(pid int), sandbox *workerSandbox) cmdResult {
 	if runtime.GOOS == "windows" {
 		return runCmdTeePID(timeout, dir, "", logW, onStart, "cmd", "/c", command)
 	}
-	return runCmdTeePID(timeout, dir, "", logW, onStart, "sh", "-c", command)
+	exe, prefix := "sh", []string{}
+	if sandbox != nil {
+		exe, prefix = sandbox.wrap("sh")
+	}
+	args := append(append([]string{}, prefix...), "-c", command)
+	return runCmdTeePID(timeout, dir, "", logW, onStart, exe, args...)
 }
 
 func git(project string, timeout time.Duration, args ...string) cmdResult {
@@ -1643,12 +1656,14 @@ func executeTask(project, claimed string) taskResult {
 		if cancelled() {
 			return errCancelled
 		}
+		var sandbox *workerSandbox
 		if dry, _ := task["dry_run"].(bool); dry {
 			out := "dry_run: 未调用 Agent"
 			result.AgentOutput = &out
 			logLine("dry_run: skipped agent")
 		} else {
-			sandbox, err := prepareWorkerSandbox(project, worktree, task["id"].(string), task["agent"].(string), cfg)
+			var err error
+			sandbox, err = prepareWorkerSandbox(project, worktree, task["id"].(string), task["agent"].(string), cfg)
 			if err != nil {
 				return err
 			}
@@ -1823,7 +1838,7 @@ func executeTask(project, claimed string) taskResult {
 				return errCancelled
 			}
 			logLine("$ " + command)
-			p := runShellTeePID(timeout, worktree, command, logW, recordPID)
+			p := runShellTeePIDWithSandbox(timeout, worktree, command, logW, recordPID, sandbox)
 			if p.code != 0 {
 				allOK = false
 			}
