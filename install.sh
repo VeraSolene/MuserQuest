@@ -162,5 +162,6 @@ muse_authorization_step
 echo
 echo "下一步："
 echo "1) muserquest doctor"
-echo "2) muserquest init \"$WORKSPACE_DIR/projects/MyApp\" --agent ${AGENT:-codex}"
+echo "2) muserquest init \"$WORKSPACE_DIR/projects/MyApp\""
+echo "   创建项目时会列出 Worker 和模型供选择；未安装的内置 CLI 会自动安装。"
 echo "3) 对 MuserQuest 说：/muserquest + 你的需求"

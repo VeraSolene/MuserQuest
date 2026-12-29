@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.1 - 2026-12-28
+- 项目创建流程支持选择 Worker 与项目默认模型：`muserquest init` 在交互模式下列出支持的内置 CLI（Codex CLI、Claude Code、Gemini CLI、OpenCode）及项目/全局配置中的自定义 CLI，并标出已安装状态；选定 Worker 后列出可用模型，优先使用 Worker CLI 实时报告的模型（Codex `debug models`、OpenCode `models`、Gemini `models`），Claude Code 列出官方模型别名，同时合并当前项目模型与用户已使用过的模型，并允许手动输入模型名。`--agent` / `--model` 可跳过对应提示；非交互式创建项目必须提供 `--model`（已有项目配置可沿用）。
+- 新增项目级 `default_model` 配置：省略 `agent`/`model` 的任务使用项目默认 Worker 与模型；任务显式使用其他 Worker 时不会被套用该模型。`init` 会保留已有项目的 Worker/模型默认值。
+- 选择未安装的内置 Worker 时自动安装 CLI：Codex / Gemini 使用 npm（并支持 Homebrew 回退），Claude Code 使用官方安装脚本（回退 npm/Homebrew，Windows 使用官方 PowerShell 安装脚本），OpenCode 使用官方安装脚本或 npm（Windows 使用 npm）。只执行固定的官方安装命令；自定义 CLI 不会自动安装。设置 `MUSERQUEST_NO_AUTO_INSTALL=1` 可禁用自动安装；自动安装后仍需按各厂商流程登录。
+- 修复 `stdinIsTTY` 将 `/dev/null` 误判为交互终端的问题，避免非交互脚本/测试意外进入选择提示；Windows 使用控制台 API 判断交互。
+- 全局配置中的 `agent_commands` 现在也作为项目默认自定义 Worker 合并（项目配置可覆盖），自定义 Worker 可在项目创建选择器中显示。
+- 安装器下一步提示改为交互式 `muserquest init <project>`，并说明可选择 Worker/模型、未安装的内置 CLI 会自动安装；README、教程、PM 协议、命令审计同步更新。
+
 ## 0.8.0 - 2026-12-28
 - 新增 `muserquest review <project> <task-id>`：`--approve` 通过审查，`--reject` 拒绝，拒绝时可 `--rework` 自动生成返工任务。明确任务状态机 `queued → running → needs_review → approved/rejected → merged`；仅 `needs_review` / `approved` 可审查，`merge` 只接受 `approved`。
 - 审查通过绑定代码指纹（任务分支头 + worktree 改动 + 未跟踪文件内容）；审查后代码变化会让审批失效，必须重新审查。返工任务继承原 prompt、`allowed_paths`、`forbidden`、验收命令、Worker/模型/effort 与超时，`rework_of` 指向直接父任务、`rework_round` 递增，最多 3 轮；原任务保持 `rejected`。

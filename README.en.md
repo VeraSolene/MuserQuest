@@ -49,6 +49,8 @@ The installer also creates the top-level workspace directory `~/muserquest` (ove
 
 Workers are CLI-only: `codex`, `claude`, `gemini`, `opencode`, or a custom CLI from config `agent_commands`. API-only models cannot run shell commands or edit files themselves, so they are not offered as workers; use DeepSeek/GLM/Kimi/Qwen models through OpenCode instead. If you have the Codex/ChatGPT or Claude desktop app installed, MuserQuest auto-detects its bundled CLI binary — no separate CLI install needed (`muserquest doctor` shows the source: CLI or desktop-bundled). Desktop bundle layouts are not public and may change; if detection misses, install the CLI per the guide (same account/subscription). Never paste passwords or tokens into chat, task files, logs, or repositories.
 
+Selecting an uninstalled built-in CLI during `setup` or project creation automatically installs it through official channels: npm (with Homebrew fallback) for Codex and Gemini, the official install script (npm/Homebrew fallback; official PowerShell script on Windows) for Claude Code, and the official installer or npm for OpenCode. npm installs require Node.js/npm. Auto-install runs only fixed official commands, never installs custom workers, and does not replace the vendor login flow (Codex/Claude/Gemini still require their normal sign-in). Set `MUSERQUEST_NO_AUTO_INSTALL=1` to disable it.
+
 Developers can also build from source (requires Go):
 
 ```bash
@@ -62,8 +64,17 @@ go build -o muserquest .
 Initialization is purely local (local directory + Git + JSON state); no code-hosting account is needed:
 
 ```bash
-muserquest init ~/muserquest/projects/MyApp --agent codex
+muserquest init ~/muserquest/projects/MyApp
 ```
+
+Interactive creation first lists the built-in Workers and configured custom CLIs (marking which are installed and offering automatic installation for missing built-ins), then lists that Worker's available models together with the project's current model and previously used models. You can also type a model name. The choice is stored as the project's default Worker and model. Scripts can specify them directly:
+
+```bash
+muserquest init ~/muserquest/projects/MyApp \
+  --agent opencode --model opencode/deepseek-v4.1-flash-free
+```
+
+Non-interactive creation requires `--model`; re-initializing an existing project without `--model` keeps its existing default. Tasks (including PM `dispatch`) that omit `agent`/`model` use the project defaults; a task that explicitly selects another Worker is not given the project's model automatically.
 
 Existing non-empty directories are imported without overwriting files and are not automatically committed.
 

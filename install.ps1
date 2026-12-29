@@ -27,7 +27,7 @@ function Show-MuseAuthorization {
 }
 
 if (-not (Test-Path (Join-Path $SrcDir "muserquest.exe"))) {
-  throw "未找到 muserquest.exe。请下载 Windows 安装包（MuserQuest-0.8.0-windows-amd64.zip）。"
+  throw "未找到 muserquest.exe。请下载 Windows 安装包（MuserQuest-0.8.1-windows-amd64.zip）。"
 }
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
   Write-Host "提示：未检测到 Git。Git 是必需依赖（worktree 隔离靠它），请按官方渠道安装：https://git-scm.com/download/win"
@@ -114,5 +114,6 @@ Write-Host ""
 Write-Host "下一步："
 Write-Host "1) muserquest doctor"
 $InitExample = Join-Path $WorkspaceDir "projects\MyApp"
-Write-Host "2) muserquest init `"$InitExample`" --agent codex"
+Write-Host "2) muserquest init `"$InitExample`""
+Write-Host "   创建项目时会列出 Worker 和模型供选择；未安装的内置 CLI 会自动安装。"
 Write-Host "3) 对 MuserQuest 说：/muserquest + 你的需求"

@@ -1,4 +1,4 @@
-# 命令审查（v0.8.0）
+# 命令审查（v0.8.1）
 
 审查原则来自已确认的实施顺序：**替代功能先就绪并验证，再移除旧入口**。
 本阶段只移除已被 `monitor` 完全替代的 `status`；其余命令按职责和现有调用方审计，
@@ -6,9 +6,9 @@
 
 | 命令 | 当前职责 | 结论 | 理由 |
 |---|---|---|---|
-| `setup` | 首次选择默认 Worker、并行数并写全局配置 | 保留 | 安装引导和重新选择 Worker 的写入口；`doctor` 只读，不能替代 |
+| `setup` | 选择默认 Worker、并行数并写全局配置；缺失内置 CLI 自动安装 | 保留 | 安装引导和重新选择 Worker 的写入口；`doctor` 只读，不能替代 |
 | `doctor` | 检查 Git、Worker 来源、版本与安装状态 | 保留 | 安装后自检与排障入口，安装脚本和教程引用 |
-| `init` | 创建/导入本地项目并注册 | 保留 | 每个项目独立目录/状态的起点；Muse/Bridge 无法替用户安全选择项目目录 |
+| `init` | 创建/导入项目；交互选择 Worker 和默认模型；缺失内置 CLI 自动安装 | 保留 | 每个项目独立目录/状态的起点；新增项目级 `default_model`，脚本可用 `--agent` / `--model` |
 | `enqueue` | 校验并写入任务 JSON、生成一次性邮件令牌、依赖校验 | 保留（高级/脚本/调试入口） | PM `dispatch` 的等价 CLI 入口；任务 JSON 协议与测试仍依赖，且供没有项目侧聊时手动恢复 |
 | `run-once` | 前台执行队列中一个任务 | 保留（调试/无服务执行） | 未安装后台服务时的手动执行路径，也用于验证取消和 app-server 行为 |
 | `bridge daemon` | 持续监听已注册项目、并行执行任务 | 保留（必需） | macOS launchd、Linux systemd、Windows Task Scheduler 的服务定义直接引用 |
@@ -20,6 +20,12 @@
 | `merge` | 审查通过后合并到默认分支，试合并查冲突 | 保留 | 仅接受 `approved` 且指纹一致的任务；PM 的 `merge` action 与 CLI 共用同一实现 |
 | `cost` | 按任务/模型汇总耗时与 token | 保留 | 成本可见性；实时监控面板已显示任务活动，但独立账本尚未被替代 |
 | `callback setup/test/status/verify` | 配置/测试邮件唤醒，核对一次性令牌 | 新增 | 用户要求的 Worker 完成即时唤醒通道；`verify` 用于核对发件后的任务 id 与令牌 |
+
+## Worker 与模型选择（v0.8.1 新增）
+
+- `init` 交互选择支持内置 Codex CLI、Claude Code、Gemini CLI、OpenCode 以及全局/项目 `agent_commands` 中的自定义 CLI；`--agent` / `--model` 可跳过对应提示，非交互式创建必须用 `--model` 指定默认模型。
+- 模型来源优先为该 Worker 报告的可用模型，并合并当前项目默认与已使用的模型；无法枚举时保留回退建议和手动输入。Claude Code 使用官方模型别名（sonnet/opus/haiku/fable/default）。
+- 选择未安装的内置 Worker 时自动运行固定的官方安装命令；自定义 CLI 不会自动安装；`MUSERQUEST_NO_AUTO_INSTALL=1` 可禁用。
 
 ## PM Coordinator（v0.8.0 新增）
 

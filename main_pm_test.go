@@ -670,7 +670,7 @@ func TestBlockedDependencyRecoversWhenReworkAppears(t *testing.T) {
 func TestProjectStateIgnoreProtectsOlderProjects(t *testing.T) {
 	env := testEnv(t)
 	project := filepath.Join(t.TempDir(), "OlderProject")
-	if out, code := runCLI(t, env, "init", project, "--agent", "codex"); code != 0 {
+	if out, code := runCLI(t, env, "init", project, "--agent", "codex", "--model", "gpt-6.2-sol"); code != 0 {
 		t.Fatalf("init code=%d out=%s", code, out)
 	}
 	rootIgnore := filepath.Join(project, ".gitignore")

@@ -69,7 +69,7 @@ description: "作为 MuserQuest 项目侧聊，通过项目内 .muserquest/pm �
 - `tasks` 非空。每个任务必须显式给出唯一、稳定的 `id`，并先检查 `status.json`，不要复用任何历史/现有 id。
 - 只使用这些字段：`id`、`title`、`prompt`、`agent`、`model`、`effort`、`timeout_seconds`、`allowed_paths`、`forbidden`、`acceptance_commands`、`depends_on`、`dry_run`。添加 `status`/`review`/`callback_token` 等运行字段会让整个请求失败。
 - `prompt` 必填，必须自包含：目标、范围、不要做什么、验收方式。不要让 Worker 自己猜需求。
-- `agent`/`model` 省略时会用项目默认 Worker 和模型。除非用户指定或你在配置里确认可用，优先省略。
+- `agent`/`model` 省略时会用项目默认 Worker 和模型（项目创建时由用户选择）。如果必须换用其他 Worker，请同时明确写 `model`，否则会退回该 Worker 的内置默认，而不是项目默认模型。
 - 尽量缩小 `allowed_paths`，写清 `forbidden`，给出项目实际可运行的 `acceptance_commands`。不要使用会破坏用户数据、部署或发布的外部命令。
 - 同批或已有任务可出现在 `depends_on`。依赖必须在本次请求内或历史状态中存在，且不能成环；成功派出前不会写入任何任务。
 - 一个请求可以包含多个互不依赖的小任务；有依赖的拆成批次或使用 `depends_on`。保持任务粒度小，便于审查和返工。

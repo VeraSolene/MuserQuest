@@ -18,7 +18,7 @@ func initOpenCodeScriptProject(t *testing.T, env []string, script string) string
 		t.Skip("fake worker uses sh")
 	}
 	project := filepath.Join(t.TempDir(), "OpenCodeApp")
-	if out, code := runCLI(t, env, "init", project, "--agent", "opencode"); code != 0 {
+	if out, code := runCLI(t, env, "init", project, "--agent", "opencode", "--model", "opencode/big-pickle"); code != 0 {
 		t.Fatalf("init code=%d out=%s", code, out)
 	}
 	cfgPath := filepath.Join(project, ".muserquest", "config.json")

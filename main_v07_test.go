@@ -25,7 +25,7 @@ import (
 func TestMonitorOnceAndStatusRemoved(t *testing.T) {
 	env := testEnv(t)
 	project := filepath.Join(t.TempDir(), "MyApp")
-	if out, code := runCLI(t, env, "init", project, "--agent", "codex"); code != 0 {
+	if out, code := runCLI(t, env, "init", project, "--agent", "codex", "--model", "gpt-6.2-sol"); code != 0 {
 		t.Fatalf("init code=%d out=%s", code, out)
 	}
 	out, code := runCLI(t, env, "monitor", project, "--once")
@@ -257,7 +257,7 @@ func initCodexScriptProject(t *testing.T, env []string, script string) string {
 		t.Skip("fake worker uses sh")
 	}
 	project := filepath.Join(t.TempDir(), "CodexApp")
-	if out, code := runCLI(t, env, "init", project, "--agent", "codex"); code != 0 {
+	if out, code := runCLI(t, env, "init", project, "--agent", "codex", "--model", "gpt-6.2-sol"); code != 0 {
 		t.Fatalf("init code=%d out=%s", code, out)
 	}
 	cfgPath := filepath.Join(project, ".muserquest", "config.json")
@@ -480,7 +480,7 @@ func TestInitIgnoresCwdTemplates(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(cwd, "templates", "AGENTS.md"),
 		[]byte("POISONED TEMPLATE FROM CWD"), 0o644)
 	project := filepath.Join(t.TempDir(), "MyApp")
-	cmd := exec.Command(testBinary, "init", project, "--agent", "codex")
+	cmd := exec.Command(testBinary, "init", project, "--agent", "codex", "--model", "gpt-6.2-sol")
 	cmd.Env = env
 	cmd.Dir = cwd
 	out, err := cmd.CombinedOutput()

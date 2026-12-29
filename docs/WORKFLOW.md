@@ -1,10 +1,11 @@
 # MuserQuest 工作流
 
 ## 初始化顺序
-1. 选择执行 Worker（只支持 CLI 型）：Codex / Claude（桌面端内置二进制自动检测）/ Gemini / OpenCode / 自定义 CLI。
-2. 检测依赖：Git、所选 Worker（桌面端或 CLI 登录）、MuserQuest Bridge。
-3. 指定或创建本地项目目录；非空目录只导入，不覆盖。
-4. 导入 MuserQuest，生成 AGENTS.md、报告模板、任务队列和审查规则。
+1. 选择执行 Worker（只支持 CLI 型）：Codex / Claude Code（桌面端内置二进制自动检测）/ Gemini / OpenCode / 自定义 CLI；未安装的内置 CLI 通过官方渠道自动安装。
+2. 选择项目默认模型：优先使用 Worker 报告的可用模型，同时列出项目当前模型和已使用模型。
+3. 检测依赖：Git、所选 Worker（CLI 登录）、MuserQuest Bridge。
+4. 指定或创建本地项目目录；非空目录只导入，不覆盖。
+5. 导入 MuserQuest，生成 AGENTS.md、报告模板、任务队列和审查规则。
 
 ## 项目流程
 可行性分析 → 需求分析 → UI/UX 分析 → 开发计划与开发日志 → 任务拆分 → 复杂度评估与模型路由 → Worker 并行执行 → MuserQuest 审查 → 合并与验收 → 发布与复盘。

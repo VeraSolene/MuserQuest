@@ -14,12 +14,13 @@ func installerEnv(home string, extra ...string) []string {
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
 		switch name {
-		case "HOME", "MUSERQUEST_HOME", "MUSERQUEST_WORKSPACE", "MUSERQUEST_SKIP_MUSE_AUTH":
+		case "HOME", "MUSERQUEST_HOME", "MUSERQUEST_WORKSPACE", "MUSERQUEST_SKIP_MUSE_AUTH",
+			"MUSERQUEST_NO_AUTO_INSTALL":
 			continue
 		}
 		env = append(env, entry)
 	}
-	env = append(env, "HOME="+home)
+	env = append(env, "HOME="+home, "MUSERQUEST_NO_AUTO_INSTALL=1")
 	return append(env, extra...)
 }
 
@@ -62,6 +63,7 @@ func TestInstallCreatesWorkspaceAndPrintsMuseAuthorization(t *testing.T) {
 		"Muse 授权目录",
 		"Settings → File system access → Allowed folders",
 		"muserquest init \"" + filepath.Join(workspace, "projects", "MyApp") + "\"",
+		"创建项目时会列出 Worker 和模型供选择",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("install output missing %q:\n%s", want, text)

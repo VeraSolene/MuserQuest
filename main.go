@@ -33,7 +33,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.8.0"
+const version = "0.8.1"
 
 //go:embed templates/*.md
 var templateFS embed.FS
@@ -72,7 +72,7 @@ var workerRegistry = []workerDef{
 		},
 	},
 	{
-		Name: "claude", Label: "Claude CLI",
+		Name: "claude", Label: "Claude Code",
 		Desc: "Anthropic Claude Code，适合已有 Claude 订阅",
 		Need: "Claude 桌面端或 Claude CLI，并登录", DefaultModel: "sonnet", Binary: "claude",
 		Command: []string{"claude", "-p", "--model", "{model}"},
@@ -489,8 +489,9 @@ func getString(m jsonMap, key, def string) string {
 
 // loadProjectConfigRaw returns the merged config as stored on disk.
 func loadProjectConfigRaw(project string) jsonMap {
+	global := loadGlobalConfig()
 	cfg := jsonMap{
-		"agent":            getString(loadGlobalConfig(), "default_agent", "codex"),
+		"agent":            getString(global, "default_agent", "codex"),
 		"base_branch":      "main",
 		"max_task_seconds": 3600,
 	}
@@ -501,6 +502,13 @@ func loadProjectConfigRaw(project string) jsonMap {
 	commands := jsonMap{}
 	for _, w := range workerRegistry {
 		commands[w.Name] = stringsToAny(w.Command)
+	}
+	// Global custom CLI commands are usable in every project; a project's
+	// own agent_commands entry overrides the global one for that project.
+	if globalCmds, ok := global["agent_commands"].(jsonMap); ok {
+		for k, v := range globalCmds {
+			commands[k] = v
+		}
 	}
 	if storedCmds, ok := stored["agent_commands"].(jsonMap); ok {
 		for k, v := range storedCmds {
@@ -733,6 +741,11 @@ func detectWorkerBinary(name, binary string) (path string, source binarySource, 
 		return exe, sourceCLI, true
 	}
 	if w, isBuiltin := workerByName(name); isBuiltin && binary == w.Binary {
+		for _, candidate := range knownWorkerPaths(name) {
+			if isExecutableFile(candidate) {
+				return candidate, sourceCLI, true
+			}
+		}
 		if hit := findDesktopBinary(name); hit != "" {
 			return hit, sourceDesktop, true
 		}
@@ -799,13 +812,9 @@ func printWorkerList(cfg jsonMap, selected string) {
 	fmt.Println("  自定义 CLI：config 的 agent_commands，见教程。想用 DeepSeek/GLM/Kimi/Qwen 模型可通过 OpenCode 接入。")
 }
 
-func printDoctor(agent string) int {
-	global := loadGlobalConfig()
-	selected := agent
-	if selected == "" {
-		selected = getString(global, "default_agent", "codex")
-	}
-	// Doctor has no project context; use global config merged with defaults.
+// globalWorkerContext builds the Worker command catalog used by setup and
+// doctor (no project config is involved).
+func globalWorkerContext(global jsonMap) jsonMap {
 	cfg := jsonMap{"agent_commands": jsonMap{}}
 	for _, w := range workerRegistry {
 		cfg["agent_commands"].(jsonMap)[w.Name] = stringsToAny(w.Command)
@@ -815,6 +824,16 @@ func printDoctor(agent string) int {
 			cfg["agent_commands"].(jsonMap)[k] = v
 		}
 	}
+	return cfg
+}
+
+func printDoctor(agent string) int {
+	global := loadGlobalConfig()
+	selected := agent
+	if selected == "" {
+		selected = getString(global, "default_agent", "codex")
+	}
+	cfg := globalWorkerContext(global)
 	fmt.Println("MuserQuest 环境检查（https://muser.quest）")
 	fmt.Printf("操作系统：%s %s / MuserQuest %s\n", platformName(), runtime.GOARCH, version)
 	fmt.Printf("默认执行 Worker：%s\n", selected)
@@ -860,37 +879,25 @@ func printDoctor(agent string) int {
 	return 0
 }
 
-func stdinIsTTY() bool {
-	fi, err := os.Stdin.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
-}
-
 func cmdSetup(agent string, maxWorkers int) int {
 	cfg := loadGlobalConfig()
 	if old := getString(cfg, "default_agent", ""); isRemovedAPIWorker(old) && agent == "" {
 		fmt.Println(removedWorkerHint(old))
 	}
+	probe := globalWorkerContext(cfg)
 	if agent == "" {
 		if stdinIsTTY() {
-			fmt.Println("选择 MuserQuest 执行 Worker（纯本地 JSON + Git）：")
-			for i, w := range workerRegistry {
-				fmt.Printf("%d) %-9s %s — %s（需要：%s）\n", i+1, w.Name, w.Label, w.Desc, w.Need)
+			chosen, err := promptWorkerChoice(bufio.NewReader(os.Stdin), os.Stdout,
+				workerChoices(probe), getString(cfg, "default_agent", "codex"))
+			if err != nil {
+				fmt.Println(err)
+				return 2
 			}
-			fmt.Println("自定义 CLI Worker：在 config 中配置 agent_commands 后用 --agent <名称> 选择。想用 DeepSeek/GLM/Kimi/Qwen 模型可通过 OpenCode 接入。")
-			fmt.Print("请输入编号或名称 [1]：")
-			line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-			choice := strings.TrimSpace(line)
-			agent = "codex"
-			if n, err := strconv.Atoi(choice); err == nil && n >= 1 && n <= len(workerRegistry) {
-				agent = workerRegistry[n-1].Name
-			} else if choice != "" {
-				agent = choice
-			}
+			agent = chosen
 		} else {
 			agent = getString(cfg, "default_agent", "codex")
 		}
 	}
-	probe := jsonMap{"agent_commands": cfg["agent_commands"]}
 	if isRemovedAPIWorker(agent) {
 		fmt.Println(removedWorkerHint(agent))
 		return 2
@@ -899,6 +906,10 @@ func cmdSetup(agent string, maxWorkers int) int {
 		fmt.Printf("未知 Worker：%s。可用：%s，或先在 config 中自定义 agent_commands。\n",
 			agent, strings.Join(workerNames(), "/"))
 		return 2
+	}
+	if err := ensureWorkerReady(probe, agent, os.Stdout); err != nil {
+		fmt.Println(err)
+		return 1
 	}
 	cfg["default_agent"] = agent
 	cfg["max_workers"] = maxWorkers
@@ -1008,8 +1019,8 @@ func ensureStateGitignore(project string) {
 }
 
 type initOptions struct {
-	path, name, agent, baseBranch string
-	noGit                         bool
+	path, name, agent, model, baseBranch string
+	noGit                                bool
 }
 
 func cmdInit(o initOptions) int {
@@ -1018,16 +1029,68 @@ func cmdInit(o initOptions) int {
 	if name == "" {
 		name = filepath.Base(project)
 	}
+	probe := loadProjectConfigRaw(project)
+	interactive := stdinIsTTY()
+	var reader *bufio.Reader
+	if interactive {
+		reader = bufio.NewReader(os.Stdin)
+	}
+	storedAgent := getString(probe, "agent", "")
 	agent := o.agent
 	if agent == "" {
-		agent = getString(loadGlobalConfig(), "default_agent", "codex")
+		agent = storedAgent
+		if o.model == "" && interactive {
+			chosen, err := promptWorkerChoice(reader, os.Stdout, workerChoices(probe), agent)
+			if err != nil {
+				fmt.Println(err)
+				return 2
+			}
+			agent = chosen
+		}
 	}
 	if isRemovedAPIWorker(agent) {
 		fmt.Println(removedWorkerHint(agent))
 		return 2
 	}
-	if probe := loadProjectConfigRaw(absPath(o.path)); !isKnownWorker(probe, agent) {
+	if !isKnownWorker(probe, agent) {
 		fmt.Printf("未知 Worker：%s。可用：%s，或先在 config 中自定义 agent_commands。\n", agent, strings.Join(workerNames(), "/"))
+		return 2
+	}
+	model := o.model
+	if model != "" && !modelRe.MatchString(model) {
+		fmt.Println("模型名格式不合法：只能包含字母、数字、点、下划线、斜杠和连字符，且不能以符号开头。")
+		return 2
+	}
+	currentModel := ""
+	if agent == storedAgent {
+		currentModel = getString(probe, "default_model", "")
+		if currentModel != "" && !modelRe.MatchString(currentModel) {
+			currentModel = ""
+		}
+	}
+	if model == "" && !interactive && currentModel == "" {
+		fmt.Println("非交互模式创建项目需要用 --model 指定默认模型；交互式运行时会列出可用模型供选择。")
+		return 2
+	}
+	if err := ensureWorkerReady(probe, agent, os.Stdout); err != nil {
+		fmt.Println(err)
+		return 1
+	}
+	if model == "" {
+		if interactive {
+			catalog := workerModelCatalog(probe, agent, currentModel)
+			chosen, err := promptModelChoice(reader, os.Stdout, agent, catalog)
+			if err != nil {
+				fmt.Println(err)
+				return 2
+			}
+			model = chosen
+		} else {
+			model = currentModel
+		}
+	}
+	if model == "" || !modelRe.MatchString(model) {
+		fmt.Println("默认模型不能为空，且必须符合模型名格式。")
 		return 2
 	}
 	nonEmpty := false
@@ -1054,6 +1117,7 @@ func cmdInit(o initOptions) int {
 	cfg := loadProjectConfigRaw(project)
 	cfg["project_name"] = name
 	cfg["agent"] = agent
+	cfg["default_model"] = model
 	cfg["base_branch"] = o.baseBranch
 	_ = writeJSON(dirs.config, cfg)
 
@@ -1095,6 +1159,7 @@ func cmdInit(o initOptions) int {
 	fmt.Println("\n项目已导入 MuserQuest")
 	fmt.Printf("本地目录：%s\n", project)
 	fmt.Printf("执行 Agent：%s\n", agent)
+	fmt.Printf("默认模型：%s\n", model)
 	fmt.Printf("默认分支：%s\n", o.baseBranch)
 	fmt.Println("下一步：对 MuserQuest 说 /muserquest + 需求；或用 muserquest enqueue 添加任务。纯本地 JSON + Git。")
 	return 0
@@ -1139,6 +1204,11 @@ func normalizeTask(raw jsonMap, project string) (jsonMap, error) {
 	if _, ok := task["model"]; !ok {
 		agentName, _ := task["agent"].(string)
 		task["model"] = defaultModelFor(agentName)
+		if agentName == getString(cfg, "agent", "") {
+			if projectModel := getString(cfg, "default_model", ""); projectModel != "" {
+				task["model"] = projectModel
+			}
+		}
 	}
 	if _, ok := task["effort"]; !ok {
 		task["effort"] = "medium"
@@ -2843,7 +2913,8 @@ options:
   --agent <worker>
 `,
 	"init": `usage: muserquest init [-h] [--name NAME] [--agent <worker>]
-                       [--base-branch BASE_BRANCH] [--no-git]
+                       [--model MODEL] [--base-branch BASE_BRANCH]
+                       [--no-git]
                        path
 
 positional arguments:
@@ -2853,6 +2924,7 @@ options:
   -h, --help            show this help message and exit
   --name NAME
   --agent <worker>      codex/claude/gemini/opencode 或自定义 CLI
+  --model MODEL         项目默认模型；省略时交互选择（非交互创建必须指定）
   --base-branch BASE_BRANCH
   --no-git
 `,
@@ -3093,7 +3165,8 @@ func run(args []string) int {
 	case "init":
 		p, err := parseFlags(rest, map[string]flagSpec{
 			"name": {kind: "string"}, "agent": agentChoice,
-			"base-branch": {kind: "string"}, "no-git": {kind: "bool"},
+			"model": {kind: "string"}, "base-branch": {kind: "string"},
+			"no-git": {kind: "bool"},
 		})
 		if err != nil {
 			return fail(err)
@@ -3103,7 +3176,7 @@ func run(args []string) int {
 		}
 		o := initOptions{
 			path: p.positional[0], name: p.flags["name"], agent: p.flags["agent"],
-			baseBranch: "main", noGit: p.bools["no-git"],
+			model: p.flags["model"], baseBranch: "main", noGit: p.bools["no-git"],
 		}
 		if v, ok := p.flags["base-branch"]; ok {
 			o.baseBranch = v

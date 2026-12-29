@@ -38,6 +38,7 @@ func testEnv(t *testing.T) []string {
 	home := filepath.Join(t.TempDir(), "home")
 	return append(os.Environ(),
 		"MUSERQUEST_HOME="+home,
+		"MUSERQUEST_NO_AUTO_INSTALL=1",
 		"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
 		"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com",
 	)
@@ -62,7 +63,7 @@ func runCLI(t *testing.T, env []string, args ...string) (string, int) {
 func TestInitEnqueueDryRun(t *testing.T) {
 	env := testEnv(t)
 	project := filepath.Join(t.TempDir(), "MyApp")
-	out, code := runCLI(t, env, "init", project, "--agent", "codex")
+	out, code := runCLI(t, env, "init", project, "--agent", "codex", "--model", "gpt-6.2-sol")
 	if code != 0 {
 		t.Fatalf("init code=%d out=%s", code, out)
 	}
@@ -171,7 +172,7 @@ func TestInitNonemptyDirNotAutoCommitted(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project, "secret.txt"), []byte("do not commit me"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, code := runCLI(t, env, "init", project)
+	out, code := runCLI(t, env, "init", project, "--model", "gpt-6.2-sol")
 	if code != 0 {
 		t.Fatalf("init code=%d out=%s", code, out)
 	}
@@ -186,7 +187,7 @@ func TestInitNonemptyDirNotAutoCommitted(t *testing.T) {
 func TestDiffStatIncludesUntracked(t *testing.T) {
 	env := testEnv(t)
 	project := filepath.Join(t.TempDir(), "MyApp")
-	if out, code := runCLI(t, env, "init", project, "--agent", "codex"); code != 0 {
+	if out, code := runCLI(t, env, "init", project, "--agent", "codex", "--model", "gpt-6.2-sol"); code != 0 {
 		t.Fatalf("init: %s", out)
 	}
 	if err := os.WriteFile(filepath.Join(project, "HELLO.md"), []byte("MuserQuest verification OK\n"), 0o644); err != nil {
@@ -257,7 +258,7 @@ func TestInitDefaultLocalNoGitHub(t *testing.T) {
 	// Simulate a machine without gh: PATH with only git's directory is hard
 	// to arrange portably, so assert the default flow and doctor wording.
 	project := filepath.Join(t.TempDir(), "LocalApp")
-	out, code := runCLI(t, env, "init", project, "--agent", "codex")
+	out, code := runCLI(t, env, "init", project, "--agent", "codex", "--model", "gpt-6.2-sol")
 	if code != 0 {
 		t.Fatalf("init code=%d out=%s", code, out)
 	}
@@ -610,7 +611,7 @@ func initFakeProject(t *testing.T, env []string, script string) string {
 		t.Skip("fake worker uses sh; Windows cancel/merge paths are CI-compiled only")
 	}
 	project := filepath.Join(t.TempDir(), "MyApp")
-	if out, code := runCLI(t, env, "init", project, "--agent", "codex"); code != 0 {
+	if out, code := runCLI(t, env, "init", project, "--agent", "codex", "--model", "gpt-6.2-sol"); code != 0 {
 		t.Fatalf("init code=%d out=%s", code, out)
 	}
 	cfgPath := filepath.Join(project, ".muserquest", "config.json")

@@ -22,7 +22,7 @@
 #               $BASE/v<version>/SHA256SUMS-binaries-<version>.txt
 set -eu
 
-VERSION="${MUSERQUEST_VERSION:-0.8.0}"
+VERSION="${MUSERQUEST_VERSION:-0.8.1}"
 BASE="${MUSERQUEST_DOWNLOAD_BASE:-https://muser.quest/releases}"
 AGENT="${MUSERQUEST_AGENT:-}"
 DAEMON="${MUSERQUEST_DAEMON:-0}"
@@ -272,5 +272,6 @@ fi
 echo
 echo "下一步："
 echo "1) muserquest doctor"
-echo "2) muserquest init \"$WORKSPACE_DIR/projects/MyApp\" --agent ${AGENT:-codex}"
+echo "2) muserquest init \"$WORKSPACE_DIR/projects/MyApp\""
+echo "   创建项目时会列出 Worker 和模型供选择；未安装的内置 CLI 会自动安装。"
 echo "3) 对 MuserQuest 说：/muserquest + 你的需求"

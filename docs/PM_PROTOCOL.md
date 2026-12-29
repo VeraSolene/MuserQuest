@@ -112,7 +112,7 @@ Bridge 在 `muserquest bridge daemon` 的每个轮询周期处理所有已注册
 | `title` | 标题，默认 `Untitled task` |
 | `prompt` | **必填。** 给 Worker 的任务说明 |
 | `agent` | Worker；省略时使用项目配置的默认 Worker |
-| `model` | 模型；省略时使用该 Worker 的默认值 |
+| `model` | 模型；省略时，若任务 Worker 与项目默认 Worker 相同则使用项目 `default_model`，否则使用该 Worker 内置默认 |
 | `effort` | `low` / `medium` / `high` / `xhigh` / `max`，默认 `medium` |
 | `timeout_seconds` | 1–86400；省略时使用项目 `max_task_seconds`，否则 3600 |
 | `allowed_paths` | 允许修改的项目内相对路径；不填表示不限制 |

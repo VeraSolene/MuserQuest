@@ -202,12 +202,12 @@ muserquest doctor
 
 ```text
 MuserQuest 环境检查（https://muser.quest）
-操作系统：macOS arm64 / MuserQuest 0.8.0
+操作系统：macOS arm64 / MuserQuest 0.8.1
 默认执行 Worker：codex
 ✓ Git：git version ...
 可用 Worker（muserquest setup --agent <名称> 选择）：
   ✓ codex     Codex CLI        CLI：codex-cli ... ← 当前默认
-  ✓ claude    Claude CLI       桌面端内置：...（/Applications/Claude.app/...）
+  ✓ claude    Claude Code      桌面端内置：...（/Applications/Claude.app/...）
   ○ gemini    Gemini CLI       未安装
   ○ opencode  OpenCode         未安装
 Bridge：可用
@@ -222,17 +222,19 @@ Bridge：可用
 
 ## 5. 选择执行 Worker
 
-Worker 只支持 CLI 型，用户自己选，只需 Git + 所选 Worker。API 型模型不能执行 shell、不能自己改文件，对编码任务作用有限，故不提供；想用 DeepSeek/GLM/Kimi/Qwen 模型，通过 OpenCode 接入即可，Gemini 用 Gemini CLI。
+Worker 只支持 CLI 型，用户自己选；MuserQuest 本体只依赖 Git，支持的内置 Worker CLI 未安装时会自动安装（部分方式需要 Node.js/npm、Homebrew 或网络）。创建项目或运行 `setup` 时可以选择 Worker。API 型模型不能执行 shell、不能自己改文件，对编码任务作用有限，故不提供；想用 DeepSeek/GLM/Kimi/Qwen 模型，通过 OpenCode 接入即可，Gemini 用 Gemini CLI。
 
 | Worker | 需要什么 | 适合场景 |
 |---|---|---|
-| `codex` | Codex / ChatGPT 桌面端或 Codex CLI，并登录 | 自动派工、档位路由 |
-| `claude` | Claude 桌面端或 Claude CLI，并登录 | 已有 Claude 订阅 |
-| `gemini` | 安装 Gemini CLI 并登录 | 已有 Gemini 账号 |
-| `opencode` | 安装 OpenCode 并配置供应商 | 一个入口接 DeepSeek/GLM/Kimi/Qwen 等多家模型 |
-| 自定义 | config 中 `agent_commands` | 自有编码 Agent CLI |
+| `codex` | Codex / ChatGPT 桌面端或 Codex CLI（登录）；缺失时自动安装 | 自动派工、档位路由 |
+| `claude` | Claude 桌面端或 Claude Code（登录）；缺失时自动安装 | 已有 Claude 订阅 |
+| `gemini` | Gemini CLI（登录）；缺失时自动安装 | 已有 Gemini 账号 |
+| `opencode` | OpenCode（配置供应商）；缺失时自动安装 | 一个入口接 DeepSeek/GLM/Kimi/Qwen 等多家模型 |
+| 自定义 | 全局或项目 config 的 `agent_commands`（不自动安装） | 自有编码 Agent CLI |
 
 CLI 型 Worker 自带文件工具，在 worktree 里直接改代码并跑测试。
+
+选择未安装的内置 CLI 时，MuserQuest 会自动通过官方渠道安装：Codex / Gemini 使用 npm（Homebrew 可作回退），Claude Code 使用官方安装脚本（npm/Homebrew 回退；Windows 使用官方 PowerShell 安装脚本），OpenCode 使用官方安装脚本或 npm。npm 安装需要 Node.js/npm；自动安装完成后，Codex / Claude / Gemini 等仍需按厂商官方流程登录。自定义 CLI 不会被自动安装。设置 `MUSERQUEST_NO_AUTO_INSTALL=1` 可以禁用自动安装。
 
 选择或更换默认 Worker：
 
@@ -244,13 +246,13 @@ muserquest doctor           # 查看每个 Worker 是否就绪及来源
 
 ### 5.1 桌面端也算支持（Codex / Claude）
 
-装了 Codex/ChatGPT 桌面端或 Claude 桌面端的用户，无需再装 CLI：桌面端包内带 CLI 二进制，只是没放进 PATH，MuserQuest 会自动检测。检测顺序：PATH 中的 CLI 优先，其次桌面端内置路径；`muserquest doctor` 会显示每个 Worker 的来源（CLI / 桌面端内置 / 未安装）。
+装了 Codex/ChatGPT 桌面端或 Claude 桌面端的用户，无需再装 CLI：桌面端包内带 CLI 二进制，只是没放进 PATH，MuserQuest 会自动检测。检测顺序：PATH 中的 CLI 优先，其次官方用户级安装目录（如 `~/.local/bin`、`~/.opencode/bin`），其次桌面端内置路径；`muserquest doctor` 会显示每个 Worker 的来源（CLI / 桌面端内置 / 未安装）。如果都找不到，且在创建项目或 `setup` 时选择了该 Worker，MuserQuest 会自动安装 CLI。
 
 注意：桌面端内部目录布局未公开，可能随版本变化。若 doctor 显示未安装但你装了桌面端，按各厂商官方文档安装 CLI 即可（同一账号/订阅），不要把密码发到聊天里，只走官方登录流程。
 
 ### 5.2 自定义 CLI Worker
 
-在项目 `.muserquest/config.json` 的 `agent_commands` 中配置命令模板（`{model}`/`{effort}`/`{prompt}` 占位符，prompt 无占位符时走 stdin），然后 `muserquest setup --agent <名称>`。默认模型名以各 CLI 当前支持为准，可用任务 `--model` 覆盖。
+在全局 `~/.muserquest/config.json` 或项目 `.muserquest/config.json` 的 `agent_commands` 中配置命令模板（`{model}`/`{effort}`/`{prompt}` 占位符，prompt 无占位符时走 stdin）。全局配置的 Worker 可用于所有项目和 `setup` / `init` 的选择器；项目配置可覆盖全局同名 Worker。例如先全局配置再运行 `muserquest setup --agent <名称>`，或创建项目时直接选择。自定义 CLI 不会被自动安装，模型列表也可能无法自动发现，创建项目时可以选择以往使用过的模型名或手动输入。
 
 ---
 
@@ -259,8 +261,8 @@ muserquest doctor           # 查看每个 Worker 是否就绪及来源
 初始化是纯本地的：本地目录 + Git + JSON 状态，不需要任何代码托管账号。
 
 ```text
-选择 Worker
-  -> 检测 Git 与所选 Worker
+选择 Worker（未安装的内置 CLI 会自动安装）
+  -> 选择项目默认模型
   -> 指定或创建本地项目目录
   -> 导入 MuserQuest（模板、队列、配置）
   -> 开始可行性分析
@@ -271,26 +273,35 @@ muserquest doctor           # 查看每个 Worker 是否就绪及来源
 macOS / Linux：
 
 ```bash
-muserquest init ~/muserquest/projects/MyApp --agent codex
+muserquest init ~/muserquest/projects/MyApp
 ```
 
 Windows PowerShell：
 
 ```powershell
-muserquest init "$HOME\Projects\MyApp" --agent codex
+muserquest init "$HOME\muserquest\projects\MyApp"
 ```
 
-`--agent` 换成你选的 Worker（如 `claude`、`gemini`、`opencode`）。
+交互式创建会列出 Codex CLI、Claude Code、Gemini CLI、OpenCode 以及配置中的自定义 CLI，并标出是否已安装；选择未安装的内置 CLI 后会自动安装。随后列出该 Worker 实际可用、项目当前默认和以往使用过的模型，直接回车采用默认，或输入编号/模型名。未安装的 CLI 安装完成后仍需要按厂商流程登录。
+
+脚本或自动化创建时可以直接指定 Worker 和模型：
+
+```bash
+muserquest init ~/muserquest/projects/MyApp \
+  --agent opencode --model opencode/deepseek-v4.1-flash-free
+```
+
+非交互模式（stdin 不是终端）必须提供 `--model`；`--model` 可填写实时列表外的模型名。再次初始化已有项目且未指定 `--model` 时会沿用已有默认模型。项目选择的 Worker 和模型写入 `.muserquest/config.json`，任务（包括 PM 派工）省略 `agent` / `model` 时使用项目默认值。
 
 ### 6.2 导入已有本地项目
 
 直接把已有目录传给 `init`：
 
 ```bash
-muserquest init /path/to/existing-project --agent codex
+muserquest init /path/to/existing-project
 ```
 
-如果目录已存在且非空，MuserQuest 只补充模板和配置，不覆盖已有文件。
+交互式运行会提示选择 Worker 和模型；已有配置会作为默认值显示。非交互运行可加 `--agent` 和 `--model`。如果目录已存在且非空，MuserQuest 只补充模板和配置，不覆盖已有文件。
 
 ### 6.3 初始化后生成什么
 
@@ -317,6 +328,8 @@ MyApp/
 ```
 
 运行时目录 `queue/`、`running/`、`results/`、`logs/`、`worktrees/` 默认加入 `.gitignore`，不会提交到仓库。
+
+`.muserquest/config.json` 记录项目的 `agent`（默认 Worker）与 `default_model`（默认模型）。
 
 ---
 
@@ -360,6 +373,8 @@ MuserQuest 会先做可行性分析，而不是直接派工开发。涉及合规
 ---
 
 ## 8. 模型路由与 Token 节约
+
+项目创建时选定的默认 Worker 与模型保存在项目配置中；任务（包括 PM 派工）省略 `agent` / `model` 时使用项目默认值。单个任务可以显式指定 Worker 或模型覆盖默认设置；如果任务换用了另一个 Worker 而又省略 `model`，会使用该 Worker 自己的默认模型，而不是项目为原 Worker 选定的模型。下面以 Codex 档位为例说明模型路由。
 
 ### 8.1 Codex 默认路由
 
@@ -429,8 +444,8 @@ Astra Medium 仍失败或风险很高 -> Astra High
 |---|---|
 | `title` | 任务标题 |
 | `prompt` | 给 Worker 的具体要求 |
-| `agent` | Worker 名称：`codex`/`claude`/`gemini`/`opencode` 或自定义 CLI |
-| `model` | 模型名称 |
+| `agent` | Worker 名称：`codex`/`claude`/`gemini`/`opencode` 或自定义 CLI；省略时使用项目默认 Worker |
+| `model` | 模型名称；省略且任务与项目使用同一 Worker 时取项目 `default_model`，否则取该 Worker 内置默认；显式指定优先 |
 | `effort` | `low` / `medium` / `high` / `xhigh` / `max` |
 | `allowed_paths` | 允许修改范围 |
 | `forbidden` | 禁止事项 |
@@ -471,7 +486,7 @@ muserquest run-once ~/muserquest/projects/MyApp
 
 Codex Worker 会优先尝试 `codex app-server` 增强模式，把命令执行、文件变更、diff 与多次 token 用量更新实时写入任务日志（`monitor` 的“最近日志”会显示）。增强模式在 turn 开始前失败时会自动回退到正常的 `codex exec` 命令；turn 开始后失败不会重跑，避免重复修改文件或重复消耗额度。项目配置中设 `"codex_app_server": false` 可关闭增强模式。
 
-OpenCode Worker 使用其原生 `opencode acp`（Agent Client Protocol）接口，把工具请求、进行中的命令、文件操作、退出码、助手文本分片、上下文用量和最终 Token 写入日志；在 prompt 发出前的启动/握手失败才回退到原来的 `opencode run` 模板，发出后不重跑。用户取消时先发 ACP 的 `session/cancel`，再终止进程组。项目配置中设 `"opencode_acp": false` 可关闭。Codex、OpenCode 与未来的 Claude CLI 各自保留自己的原生协议，MuserQuest 只统一日志和 monitor 展示，详见 [Worker 原生监控接口](WORKER_MONITORING.md)。
+OpenCode Worker 使用其原生 `opencode acp`（Agent Client Protocol）接口，把工具请求、进行中的命令、文件操作、退出码、助手文本分片、上下文用量和最终 Token 写入日志；在 prompt 发出前的启动/握手失败才回退到原来的 `opencode run` 模板，发出后不重跑。用户取消时先发 ACP 的 `session/cancel`，再终止进程组。项目配置中设 `"opencode_acp": false` 可关闭。Codex、OpenCode 与未来的 Claude Code 原生接口各自保留自己的协议，MuserQuest 只统一日志和 monitor 展示，详见 [Worker 原生监控接口](WORKER_MONITORING.md)。
 
 ### 10.3 启动 Bridge 守护进程
 
@@ -777,7 +792,7 @@ muserquest doctor
 muserquest doctor
 ```
 
-装了 Codex/ChatGPT 或 Claude 桌面端的，MuserQuest 会自动检测桌面端内置二进制，doctor 显示「桌面端内置」即表示可用，无需再装 CLI。若显示未安装，按提示使用官方流程安装 CLI 并登录（桌面端内部布局可能随版本变化，检测不到时装 CLI 是可靠回退）。
+装了 Codex/ChatGPT 或 Claude 桌面端的，MuserQuest 会自动检测桌面端内置二进制，doctor 显示「桌面端内置」即表示可用，无需再装 CLI。若显示未安装，在创建项目或 `muserquest setup` 时选择该 Worker，MuserQuest 会自动通过官方渠道安装 CLI；安装完成后仍需按官方流程登录。桌面端内部布局可能随版本变化，检测不到时自动安装或手动安装 CLI 都是可靠回退。
 
 ### 14.3 Worker 已移除提示
 
@@ -806,7 +821,7 @@ muserquest bridge daemon
 初始化时可指定基础分支：
 
 ```bash
-muserquest init ~/muserquest/projects/MyApp --base-branch master
+muserquest init ~/muserquest/projects/MyApp --agent codex --model gpt-6.2-sol --base-branch master
 ```
 
 ### 14.6 验收命令在 Windows 失败
@@ -831,6 +846,10 @@ muserquest run-once ~/muserquest/projects/MyApp
 ```
 
 `run-once` 会先处理 PM 请求。响应在 `pm/responses/<request-id>.json`；有效 JSON 但字段错误的请求会返回 `error` 并归档，不完整的 JSON 会留在 `requests/` 等待重试。若请求长期停在 `processing/` 且没有响应，先确认 Bridge/手动进程是否仍在运行，不要直接编辑队列或结果。确认已经处理过的 request id 不要重复使用；用新 id 重试。
+
+### 14.9 自动安装 Worker 失败
+
+自动安装只使用各厂商的官方渠道：Codex/Gemini 优先 npm（Homebrew 回退），Claude Code 使用官方安装脚本（Windows 官方 PowerShell 脚本），OpenCode 使用官方安装脚本或 npm。Codex/Gemini 的 npm 安装需要 Node.js/npm；安装后还要完成各 CLI 自己的登录。检查网络、代理和 npm 权限后重试。设置 `MUSERQUEST_NO_AUTO_INSTALL=1` 只会禁用自动安装，之后可以按各厂商官方文档手动安装。`muserquest doctor` 会给出缺失 Worker 的登录/安装提示。
 
 ---
 
@@ -885,7 +904,7 @@ go test ./... -v
 1. 安装 MuserQuest：macOS/Linux 运行 `curl -fsSL https://muser.quest/install.sh | sh -s -- --agent codex --daemon`，Windows 在 PowerShell 运行 `irm https://muser.quest/install.ps1 | iex`
 2. 按安装末尾指引，在 Muse 的 `Settings → File system access → Allowed folders` 授权 `~/muserquest`
 3. 检查环境：`muserquest doctor`
-4. 创建项目：`muserquest init ~/muserquest/projects/MyApp --agent codex`
+4. 创建项目：`muserquest init ~/muserquest/projects/MyApp`，选择 Worker 和模型；未安装的内置 CLI 会自动安装
 5. 对 MuserQuest 说：`/muserquest 我想开发……`
 6. 等 MuserQuest 完成可行性、需求、UI/UX 和计划
 7. MuserQuest 拆任务并派工，Worker 在独立 worktree 执行

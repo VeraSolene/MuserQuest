@@ -39,17 +39,19 @@ irm https://muser.quest/install.ps1 | iex
 
 安装脚本会创建顶层工作目录 `~/muserquest`（可用 `MUSERQUEST_WORKSPACE` 覆盖）；全新或空目录会同时创建 `projects/`，已有目录的内容不会被覆盖。安装末尾会显示 **Muse 授权目录步骤**：在 Muse 中打开 `Settings → File system access → Allowed folders → Add folder`，选择 `~/muserquest`。macOS 交互安装可选择立即打开 Muse 完成该步骤；`--yes`/非交互安装只打印指引，不会自动修改 Muse 设置；设置 `MUSERQUEST_SKIP_MUSE_AUTH=1` 可跳过引导。授权用 Muse 自己的文件夹选择器确认，以便项目侧聊读取本机项目和审查材料。
 
-安装时会引导选择执行 Worker，用户只需 Git + 所选 Worker，纯本地 JSON + Git，不需要任何代码托管账号：
+安装时会引导选择执行 Worker；MuserQuest 本体只依赖 Git，支持的内置 Worker CLI 可在缺失时自动安装（部分安装方式需要 Node/npm、Homebrew 或网络），纯本地 JSON + Git，不需要任何代码托管账号。创建项目时还可以再次选择 Worker 与模型：
 
 | Worker | 类型 | 需要什么 | 适合场景 |
 |---|---|---|---|
-| `codex` | CLI | Codex / ChatGPT 桌面端或 Codex CLI，并登录 | 自动派工、档位路由 |
-| `claude` | CLI | Claude 桌面端或 Claude CLI，并登录 | 已有 Claude 订阅 |
-| `gemini` | CLI | 安装 Gemini CLI 并登录 | 已有 Gemini 账号 |
-| `opencode` | CLI | 安装 OpenCode 并配置供应商 | 一个入口接 DeepSeek/GLM/Kimi/Qwen 等多家模型 |
-| 自定义 | CLI | config 中 `agent_commands` | 自有编码 Agent CLI |
+| `codex` | CLI | Codex / ChatGPT 桌面端或 Codex CLI（登录）；缺失时自动安装 | 自动派工、档位路由 |
+| `claude` | CLI | Claude 桌面端或 Claude Code（登录）；缺失时自动安装 | 已有 Claude 订阅 |
+| `gemini` | CLI | Gemini CLI（登录）；缺失时自动安装 | 已有 Gemini 账号 |
+| `opencode` | CLI | OpenCode（配置供应商）；缺失时自动安装 | 一个入口接 DeepSeek/GLM/Kimi/Qwen 等多家模型 |
+| 自定义 | CLI | 全局或项目 config 的 `agent_commands`（不自动安装） | 自有编码 Agent CLI |
 
 Worker 只支持 CLI 型：API 型模型不能执行 shell、不能自己改文件，对编码任务作用有限，故不提供。想用 DeepSeek/GLM/Kimi/Qwen 模型，通过 OpenCode 接入即可；Gemini 用 Gemini CLI。装了 Codex/Claude 桌面端的用户无需再装 CLI，MuserQuest 会自动检测桌面端内置二进制（doctor 会显示来源：CLI 或桌面端内置）；桌面端内部布局未公开、可能随版本变化，检测不到时按引导装 CLI 即可（同一账号/订阅）。
+
+项目创建或 `setup` 选择未安装的内置 CLI 时，MuserQuest 会自动通过官方渠道安装：Codex / Gemini 使用 npm（Homebrew 回退），Claude Code 使用官方安装脚本（npm/Homebrew 回退；Windows 使用官方 PowerShell 脚本），OpenCode 使用官方安装脚本或 npm。npm 方式需要 Node.js/npm。自动安装只执行固定的官方安装命令，不会自动安装自定义 CLI；安装完成后，Codex / Claude / Gemini 等仍需按厂商官方流程登录。设置 `MUSERQUEST_NO_AUTO_INSTALL=1` 可禁用自动安装。
 
 可选：让 Bridge 登录后自动运行（macOS launchd / Linux systemd user / Windows Task Scheduler）：
 
@@ -71,8 +73,17 @@ go build -o muserquest .
 初始化是纯本地的（本地目录 + Git + JSON 状态），不需要任何代码托管账号：
 
 ```bash
-muserquest init ~/muserquest/projects/MyApp --agent codex
+muserquest init ~/muserquest/projects/MyApp
 ```
+
+交互式创建会先列出内置 Worker 与配置中的自定义 CLI（标出是否已安装；选择未安装的内置 CLI 会自动安装），再列出该 Worker 可用的模型、当前项目模型和以往使用过的模型供选择，也可以手动输入模型名。选择会写入项目配置，作为该项目的默认 Worker 与模型。脚本方式可显式指定：
+
+```bash
+muserquest init ~/muserquest/projects/MyApp \
+  --agent opencode --model opencode/deepseek-v4.1-flash-free
+```
+
+非交互式创建（stdin 不是终端）必须提供 `--model`；再次初始化已有项目且未指定 `--model` 时会沿用已有默认模型。省略 `agent` / `model` 的任务（包括 PM `dispatch`）会使用项目默认值；显式使用其他 Worker 的任务不会被套用该项目默认模型。
 
 目录已存在且非空时，MuserQuest 只导入和补充模板，不覆盖已有文件。
 
@@ -139,6 +150,7 @@ OpenCode Worker 使用它自己的 ACP 接口 `opencode acp`（stdio JSON-RPC）
 - `~/.muserquest/config.json` 含 SMTP 应用专用密码时权限收紧为 0600；不要把它提交到 Git 或发到聊天
 - 任务有超时、验收命令和禁止事项；allowed_paths 由 Bridge 强制检查，越界即标记 scope_violation
 - 任务队列文件等同本机代码执行权限，只放入你信任的任务；导入已有目录不会自动提交原有文件
+- 自动安装 Worker 只执行固定的官方安装命令；离线或受控环境可设置 `MUSERQUEST_NO_AUTO_INSTALL=1` 禁用；自定义 CLI 不会自动安装
 - PM 请求文件同样等同本机代码执行权限；只让受信任的项目侧聊在已授权目录中写请求，不要把密码、令牌或秘密写进 prompt、审查 note 或请求
 - 审查包和日志可能包含 prompt、Worker 输出与代码内容，只在本地查看；不要整份转发到邮件或聊天
 - 生产、支付、发布、删除等动作不由 Worker 自行执行
