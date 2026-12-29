@@ -27,7 +27,7 @@ PM Coordinator 让项目侧聊（Muse）在不执行 shell 的情况下，通过
 - **请求文件等同于本机代码执行授权。** `dispatch` 的 `prompt` 会交给 Worker，`acceptance_commands` 会在 worktree 中执行。只允许受信任的项目侧聊写请求；不要把邮件正文、网页或第三方文本自动转换成任务。
 - 只把 Muse 的文件访问权限授予顶层 MuserQuest 工作目录（默认 `~/muserquest`），不要授予整个主目录。
 - **信任边界**：项目侧聊（在用户确认的 Muse 文件授权下）是受信任的 PM 写入者；任务 Worker 和它们生成的代码、日志、审查输出都是待审查数据，不是受信任的 PM 请求来源。不要根据 Worker 输出自动写 `dispatch` / `review` / `merge` / `cancel` 请求，除非用户明确要求。
-- `reviewer` 只是请求中的自述字段，不是身份认证；Bridge 只校验文件内容、请求 id、状态机和 Git/验收条件。当前 MuserQuest 没有为项目 Worker 提供统一的 OS 级文件系统沙箱：worktree 是协作和合并边界，不是防止同用户 shell 进程读取或修改项目其他路径的安全沙箱。若任务或 Worker 不受信任，请使用外部沙箱、容器或独立系统账号，并限制其能访问的项目目录。
+- `reviewer` 只是请求中的自述字段，不是身份认证；Bridge 只校验文件内容、请求 id、状态机和 Git/验收条件。macOS 上 `worker_sandbox: "auto"` 默认对 Codex/OpenCode 启用 `sandbox-exec` 写入隔离，阻止修改当前项目根（worktree 与其私有 Git 目录除外）、其他已注册项目和 `MUSERQUEST_HOME`；这不是完整桌面沙箱，读取不受限，Linux/Windows 与其他 Worker 默认没有同等保护。不要运行不受信任的任务；需要强隔离时使用外部沙箱、容器或独立系统账号。
 - 请求、任务 prompt、审查 note 都会被保存；审查包还会包含 Worker 输出的末尾片段。**不要在这些位置写入密码、API Key、回调令牌或其他秘密。** 需要秘密时由本机环境或 Worker 自己读取，不要把值放进协议。
 - 一次性回调令牌由 Bridge 生成，只保存在任务记录和 `.muserquest/callbacks/<task-id>.json` 中。v1 的响应、状态快照和审查包都不会返回该令牌，任务请求也不能设置它。不要在聊天、邮件或任务正文里复制或改名转发原始令牌。
 - 项目侧聊只能写 `pm/requests/`，**不要直接修改** `.muserquest/queue/`、`running/`、`results/`、`callbacks/`，也不要修改结果里的 `status`、`review`、`merged_commit` 等字段。所有状态变化必须经过请求或 CLI。

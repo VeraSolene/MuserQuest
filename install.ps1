@@ -27,7 +27,7 @@ function Show-MuseAuthorization {
 }
 
 if (-not (Test-Path (Join-Path $SrcDir "muserquest.exe"))) {
-  throw "未找到 muserquest.exe。请下载 Windows 安装包（MuserQuest-0.9.0-windows-amd64.zip）。"
+  throw "未找到 muserquest.exe。请下载 Windows 安装包（MuserQuest-0.10.0-windows-amd64.zip）。"
 }
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
   Write-Host "提示：未检测到 Git。Git 是必需依赖（worktree 隔离靠它），请按官方渠道安装：https://git-scm.com/download/win"

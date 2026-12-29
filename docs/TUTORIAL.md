@@ -202,7 +202,7 @@ muserquest doctor
 
 ```text
 MuserQuest 环境检查（https://muser.quest）
-操作系统：macOS arm64 / MuserQuest 0.9.0
+操作系统：macOS arm64 / MuserQuest 0.10.0
 默认执行 Worker：codex
 ✓ Git：git version ...
 可用 Worker（muserquest setup --agent <名称> 选择）：
@@ -487,6 +487,8 @@ muserquest run-once ~/muserquest/projects/MyApp
 Codex Worker 会优先尝试 `codex app-server` 增强模式，把命令执行、文件变更、diff 与多次 token 用量更新实时写入任务日志（`monitor` 的“最近日志”会显示）。增强模式在 turn 开始前失败时会自动回退到正常的 `codex exec` 命令；turn 开始后失败不会重跑，避免重复修改文件或重复消耗额度。项目配置中设 `"codex_app_server": false` 可关闭增强模式。
 
 OpenCode Worker 使用其原生 `opencode acp`（Agent Client Protocol）接口，把工具请求、进行中的命令、文件操作、退出码、助手文本分片、上下文用量和最终 Token 写入日志；在 prompt 发出前的启动/握手失败才回退到原来的 `opencode run` 模板，发出后不重跑。用户取消时先发 ACP 的 `session/cancel`，再终止进程组。项目配置中设 `"opencode_acp": false` 可关闭。Codex、OpenCode 与未来的 Claude Code 原生接口各自保留自己的协议，MuserQuest 只统一日志和 monitor 展示，详见 [Worker 原生监控接口](WORKER_MONITORING.md)。
+
+macOS 默认启用 `worker_sandbox: "auto"`：对 Codex 和 OpenCode 使用系统 `sandbox-exec` 增加一层写入隔离，阻止 Worker 修改当前项目根目录（worktree 和该 worktree 的私有 Git 目录除外）、其他已注册项目目录以及 `MUSERQUEST_HOME`。Codex 的内部沙箱会自动关闭以避免嵌套；OpenCode 已实测在外部隔离内正常执行。设置 `"worker_sandbox": "off"` 可关闭；其他 Worker 或自定义 CLI 需要显式设为 `"macos-sandbox-exec"` 才会启用。该功能当前只在 macOS 生效，是有针对性的写入保护，不是完整桌面沙箱：读取不受限，Linux/Windows 默认没有同等隔离。不要让不受信任的任务运行在没有额外隔离的环境中。
 
 ### 10.3 启动 Bridge 守护进程
 

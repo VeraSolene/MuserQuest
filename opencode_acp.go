@@ -65,7 +65,7 @@ type acpState struct {
 	message  bool
 }
 
-func runOpenCodeACP(exe, worktree, prompt, model string,
+func runOpenCodeACP(exe string, prefixArgs []string, worktree, prompt, model string,
 	timeout time.Duration, logW io.Writer, onStart func(pid int),
 	cancelled func() bool) opencodeACPResult {
 
@@ -80,7 +80,8 @@ func runOpenCodeACP(exe, worktree, prompt, model string,
 		return res
 	}
 
-	cmd := exec.Command(exe, "acp")
+	args := append(append([]string{}, prefixArgs...), "acp")
+	cmd := exec.Command(exe, args...)
 	cmd.Dir = worktree
 	setProcessGroup(cmd)
 	stdin, err := cmd.StdinPipe()

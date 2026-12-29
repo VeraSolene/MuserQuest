@@ -33,7 +33,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.9.0"
+const version = "0.10.0"
 
 //go:embed templates/*.md
 var templateFS embed.FS
@@ -1648,6 +1648,12 @@ func executeTask(project, claimed string) taskResult {
 			result.AgentOutput = &out
 			logLine("dry_run: skipped agent")
 		} else {
+			sandbox, err := prepareWorkerSandbox(project, worktree, task["id"].(string), task["agent"].(string), cfg)
+			if err != nil {
+				return err
+			}
+			defer sandbox.cleanup()
+			logLine("worker sandbox: " + sandbox.description())
 			template, ok := agentCommand(cfg, task["agent"].(string))
 			if !ok {
 				return fmt.Errorf("未找到 %s CLI，请先运行 muserquest setup / doctor", task["agent"])
@@ -1672,6 +1678,15 @@ func executeTask(project, claimed string) taskResult {
 			}
 			cmd[0] = exe
 			logLine(fmt.Sprintf("worker binary: %s (%s)", exe, source))
+			launchExe, launchPrefix := sandbox.wrap(exe)
+			if len(launchPrefix) > 0 && task["agent"] == "codex" {
+				// Codex normally installs its own sandbox. Nested seatbelt
+				// sandboxes fail inside the external MuserQuest sandbox, so
+				// run Codex with its internal sandbox disabled and rely on
+				// the outer write containment instead.
+				cmd = codexExternalSandboxArgs(cmd)
+				logLine("worker sandbox: codex internal sandbox disabled for external containment")
+			}
 			stdin := prompt
 			if promptInArg {
 				stdin = ""
@@ -1681,7 +1696,8 @@ func executeTask(project, claimed string) taskResult {
 			runExec := func(execTimeout time.Duration) error {
 				// Log the template, not the substituted prompt.
 				logLine("command: " + strings.Join(template, " "))
-				p := runCmdTeePID(execTimeout, worktree, stdin, logW, recordPID, cmd[0], cmd[1:]...)
+				args := append(append([]string{}, launchPrefix...), cmd[1:]...)
+				p := runCmdTeePID(execTimeout, worktree, stdin, logW, recordPID, launchExe, args...)
 				code := p.code
 				result.AgentExitCode = &code
 				out := tail(p.stdout, 20000)
@@ -1701,7 +1717,7 @@ func executeTask(project, claimed string) taskResult {
 			if task["agent"] == "codex" && codexAppServerEnabled(cfg) {
 				logLine("command: codex app-server --listen stdio:// (enhanced mode; exec is fallback)")
 				workerStart := time.Now()
-				as := runCodexAppServer(cmd[0], worktree, prompt,
+				as := runCodexAppServer(launchExe, launchPrefix, worktree, prompt,
 					task["model"].(string), task["effort"].(string),
 					timeout, logW, recordPID, cancelled)
 				if cancelled() || as.cancelled {
@@ -1743,7 +1759,7 @@ func executeTask(project, claimed string) taskResult {
 			} else if task["agent"] == "opencode" && opencodeACPEnabled(cfg) {
 				logLine("command: opencode acp (enhanced mode; exec is fallback)")
 				workerStart := time.Now()
-				acp := runOpenCodeACP(cmd[0], worktree, prompt,
+				acp := runOpenCodeACP(launchExe, launchPrefix, worktree, prompt,
 					task["model"].(string), timeout, logW, recordPID, cancelled)
 				if cancelled() || acp.cancelled {
 					return errCancelled

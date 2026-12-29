@@ -82,7 +82,7 @@ type appServerState struct {
 	turnFailed  bool
 }
 
-func runCodexAppServer(exe, worktree, prompt, model, effort string,
+func runCodexAppServer(exe string, prefixArgs []string, worktree, prompt, model, effort string,
 	timeout time.Duration, logW io.Writer, onStart func(pid int),
 	cancelled func() bool) appServerResult {
 
@@ -97,7 +97,8 @@ func runCodexAppServer(exe, worktree, prompt, model, effort string,
 		return res
 	}
 
-	cmd := exec.Command(exe, "app-server", "--listen", "stdio://")
+	args := append(append([]string{}, prefixArgs...), "app-server", "--listen", "stdio://")
+	cmd := exec.Command(exe, args...)
 	cmd.Dir = worktree
 	setProcessGroup(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -274,11 +275,17 @@ func runCodexAppServer(exe, worktree, prompt, model, effort string,
 		return fail("initialized notification: " + err.Error())
 	}
 
+	sandboxMode := "workspace-write"
+	if len(prefixArgs) > 0 {
+		// The MuserQuest wrapper already provides external write
+		// containment; nested seatbelt sandboxes cannot start.
+		sandboxMode = "danger-full-access"
+	}
 	threadReply, reason := request("thread/start", map[string]any{
 		"model":          model,
 		"cwd":            worktree,
 		"approvalPolicy": "never",
-		"sandbox":        "workspace-write",
+		"sandbox":        sandboxMode,
 		"ephemeral":      true,
 	}, handshakeDeadline)
 	if reason != "" {

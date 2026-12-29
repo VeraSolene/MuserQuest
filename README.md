@@ -138,6 +138,8 @@ Codex Worker 默认优先使用 `codex app-server` 增强模式，实时把命�
 
 OpenCode Worker 使用它自己的 ACP 接口 `opencode acp`（stdio JSON-RPC）：实时写入工具请求、进行中的命令、文件操作、退出码、助手文本分片、上下文用量和最终 Token。prompt 发出前握手失败才回退到配置的 `opencode run` 模板；prompt 已发出后不重跑。取消时先发送 `session/cancel`，再终止进程组。项目配置 `opencode_acp: false` 可关闭。不同 Worker 的外部协议保持独立，只统一写入任务日志和 monitor 展示；详见 [Worker 原生监控接口](docs/WORKER_MONITORING.md)。
 
+**macOS Worker 写入隔离**：`worker_sandbox` 默认 `auto`，在 macOS 上为已验证的 Codex 与 OpenCode 外层启用 `/usr/bin/sandbox-exec`，阻止 Worker 写入当前项目根（其 worktree 与 worktree 私有 Git 目录除外）、其他已注册项目根目录以及 `MUSERQUEST_HOME`。Codex 的内层沙箱会自动关闭以避免嵌套（使用外部提供方所支持的 `danger-full-access` 语义），OpenCode 不需要额外调整。`worker_sandbox: "off"` 可关闭；其他 Worker 或自定义 CLI 可用 `worker_sandbox: "macos-sandbox-exec"` 显式启用。该隔离是定向写入保护，不是完整桌面沙箱：Linux/Windows 默认不启用，其他用户文件仍可被当前用户进程写入；读取权限也不受此限制。
+
 任务完成邮件唤醒（可选）：先运行 `muserquest callback setup --to <Muse 邮箱> --smtp-user <你的 Gmail>`，再通过本机环境变量 `MUSERQUEST_SMTP_PASSWORD` 提供应用专用密码（或按提示填写 `~/.muserquest/config.json`，权限 0600）。`muserquest callback test` 验证发信通道，`muserquest callback status` 查看配置。配置后，任务进入终态时 Bridge 会用已验证发件地址向 Muse 邮箱发送带任务 id、状态和一次性令牌的邮件；令牌同时保存在项目私有的 `.muserquest/callbacks/<task-id>.json` 中。Muse 需同时核对发件地址、任务 id 与令牌，任何一项不匹配都应忽略邮件。邮件还包含一个不含令牌的 `MUSERQUEST ROUTE-SAFE` 块，核验后可以只转发该块给项目侧聊；依赖阻塞任务会收到不含令牌的 `[MUSERQUEST][ROUTE-SAFE]` 路由邮件。SMTP 失败只记任务日志，不影响任务结果。
 
 `cancel` 叫停排队中或运行中的任务（终止 Worker 进程组，结果标记 cancelled，worktree 与日志保留）；审查通过后 `merge` 一键合并到默认分支（先试合并查冲突，冲突中止不留半合并状态，`--cleanup` 同时清理 worktree 与分支）；`cost` 按任务与模型汇总耗时和 token 用量（Worker 未报告 token 时记未知，不估算）。
@@ -151,7 +153,7 @@ OpenCode Worker 使用它自己的 ACP 接口 `opencode acp`（stdio JSON-RPC）
 - `~/.muserquest/config.json` 含 SMTP 应用专用密码时权限收紧为 0600；不要把它提交到 Git 或发到聊天
 - 任务有超时、验收命令和禁止事项；allowed_paths 由 Bridge 强制检查，越界即标记 scope_violation
 - 任务队列文件等同本机代码执行权限，只放入你信任的任务；导入已有目录不会自动提交原有文件
-- worktree 隔离是协作和合并边界，不是 OS 级沙箱；拥有 shell 的 Worker 仍可能以当前用户权限访问项目外文件。不要运行不受信任的任务；需要强隔离时使用容器、虚拟机或独立系统账号
+- macOS 上 Codex/OpenCode 默认有 MuserQuest 定向写入隔离，阻止修改项目状态、其他已注册项目和 `MUSERQUEST_HOME`；worktree 隔离本身仍不是完整桌面沙箱，Linux/Windows 与其他 Worker 默认没有同等保护。不要运行不受信任的任务；需要强隔离时使用容器、虚拟机或独立系统账号
 - 自动安装 Worker 只执行固定的官方安装命令；离线或受控环境可设置 `MUSERQUEST_NO_AUTO_INSTALL=1` 禁用；自定义 CLI 不会自动安装
 - PM 请求文件同样等同本机代码执行权限；只让受信任的项目侧聊在已授权目录中写请求，不要把密码、令牌或秘密写进 prompt、审查 note 或请求
 - 审查包和日志可能包含 prompt、Worker 输出与代码内容，只在本地查看；不要整份转发到邮件或聊天

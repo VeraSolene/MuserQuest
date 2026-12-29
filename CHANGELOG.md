@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0 - 2026-12-28
+- macOS Worker 写入隔离：新增项目配置 `worker_sandbox`（默认 `auto`）。在 macOS 上对已验证的 Codex 和 OpenCode 外层启用 `/usr/bin/sandbox-exec`，阻止 Worker 写入当前项目根（当前任务 worktree 与其私有 Git 目录除外）、所有已注册项目目录以及 `MUSERQUEST_HOME`，防止 Worker 直接篡改 PM 收件箱、队列、结果或注册表。`off` 可关闭；其他 Worker/自定义 CLI 可通过 `macos-sandbox-exec` 显式启用。
+- Codex 外部沙箱适配：外层启用时自动关闭 Codex 内层 workspace-write 沙箱（使用外部沙箱模式支持的 `danger-full-access` 语义），并在 `codex app-server` 的 `thread/start` 中同步；避免嵌套 seatbelt 导致文件写入和命令执行失败。OpenCode ACP 无需修改。
+- 回归测试与真实兼容性验证：新增写入逃逸测试（当前项目根、其他已注册项目、`MUSERQUEST_HOME`、worktree 内符号链接）、Codex 参数转换测试和沙箱配置错误测试；真实 OpenCode ACP、真实 Codex app-server 与 Codex exec 回退均在同一 macOS 机器上跑通简单任务。沙箱不是完整桌面沙箱，读取不受限，Linux/Windows 默认无同等隔离。
+- 协议、Skill、教程、README、英文 README、命令审计和工作流文档同步说明 macOS 定向写入隔离、`worker_sandbox` 配置和剩余威胁边界。
+
 ## 0.9.0 - 2026-12-28
 - PM Coordinator 新增 `cancel`：可取消 `queued` / `blocked` / `running` 任务，复用 CLI 的进程组终止与结果写入逻辑；重复取消返回成功并标记 `already_cancelled`，已有审查结果的任务不会被取消。`review` 通过时可附加 `"merge": true` 和可选 `"cleanup"`，在记录批准后立即执行同一套指纹、验收、范围、分支和试合并检查；合并失败时批准保留并返回 `merge_error`，可用新的 `merge` 请求继续。
 - PM `status.json` 增加默认 Worker/模型与模型目录元数据；依赖中的任务会显示 `waiting_rework_task`，被拒绝且仍有活动返工链的原任务显示 `rework_in_progress`，返工链合并后显示 `superseded_by`，终态任务不再保留可能过期的 `dependency_state`。

@@ -579,7 +579,7 @@ func TestRunCodexAppServerCancelDuringHandshake(t *testing.T) {
 		time.Sleep(250 * time.Millisecond)
 		cancelledFlag.Store(true)
 	}()
-	res := runCodexAppServer(script, t.TempDir(), "prompt", "model", "low",
+	res := runCodexAppServer(script, nil, t.TempDir(), "prompt", "model", "low",
 		20*time.Second, logW, nil, func() bool { return cancelledFlag.Load() })
 	if !res.cancelled || res.started {
 		t.Fatalf("cancel during handshake: %+v", res)

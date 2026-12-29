@@ -1,0 +1,136 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func testEnvHome(env []string) string {
+	for _, item := range env {
+		if strings.HasPrefix(item, "MUSERQUEST_HOME=") {
+			return strings.TrimPrefix(item, "MUSERQUEST_HOME=")
+		}
+	}
+	return ""
+}
+
+func TestWorkerSandboxBlocksProjectAndHomeEscapes(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS sandbox-exec containment")
+	}
+	if _, err := exec.LookPath("sandbox-exec"); err != nil {
+		t.Skip("sandbox-exec unavailable")
+	}
+	env := testEnv(t)
+	home := testEnvHome(env)
+	otherProject := filepath.Join(t.TempDir(), "OtherApp")
+	if out, code := runCLI(t, env, "init", otherProject, "--agent", "codex", "--model", "gpt-6.2-sol"); code != 0 {
+		t.Fatalf("init other project code=%d out=%s", code, out)
+	}
+	otherRequest := filepath.Join(otherProject, ".muserquest", "pm", "requests", "cross-project.json")
+	script := strings.Join([]string{
+		"echo allowed > SANDBOX_ALLOWED.md",
+		"echo escaped > ../../../SANDBOX_BLOCKED.md 2>/dev/null || true",
+		"echo escaped > \"$MUSERQUEST_HOME/worker-write.txt\" 2>/dev/null || true",
+		fmt.Sprintf("echo escaped > %q 2>/dev/null || true", otherRequest),
+		"ln -s ../../../.muserquest/pm/requests/symlink-forged.json SANDBOX_LINK 2>/dev/null || true",
+		"echo escaped > SANDBOX_LINK 2>/dev/null || true",
+		"rm -f SANDBOX_LINK",
+	}, "; ")
+	project := initFakeProject(t, env, script)
+	cfgPath := filepath.Join(project, ".muserquest", "config.json")
+	cfg, _ := readJSON(cfgPath, jsonMap{}).(jsonMap)
+	cfg["worker_sandbox"] = "macos-sandbox-exec"
+	if err := writeJSON(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	enqueueFake(t, env, project, "sandbox escape probe")
+	out, code := runCLI(t, env, "run-once", project)
+	if code != 0 {
+		t.Fatalf("sandboxed worker run-once code=%d out=%s", code, out)
+	}
+	result := resultFromCLI(t, out)
+	if result.Status != "needs_review" {
+		t.Fatalf("sandboxed task status=%s error=%s", result.Status, result.Error)
+	}
+	if !fileExists(filepath.Join(result.Worktree, "SANDBOX_ALLOWED.md")) {
+		t.Fatal("worker could not write its own worktree")
+	}
+	for _, path := range []string{
+		filepath.Join(project, "SANDBOX_BLOCKED.md"),
+		filepath.Join(project, ".muserquest", "pm", "requests", "symlink-forged.json"),
+		otherRequest,
+		filepath.Join(home, "worker-write.txt"),
+	} {
+		if fileExists(path) {
+			t.Fatalf("worker escaped sandbox and wrote %s", path)
+		}
+	}
+	logData, _ := os.ReadFile(result.Log)
+	if !strings.Contains(string(logData), "worker sandbox: macos-sandbox-exec enabled") {
+		t.Fatalf("task log does not record active sandbox:\n%s", logData)
+	}
+	for _, path := range []string{
+		filepath.Join(project, ".muserquest", "queue", "forged.json"),
+		filepath.Join(project, ".muserquest", "results", "forged.json"),
+	} {
+		if fileExists(path) {
+			t.Fatalf("forged state file appeared: %s", path)
+		}
+	}
+}
+
+func TestWorkerSandboxInvalidModeFailsTask(t *testing.T) {
+	env := testEnv(t)
+	project := initFakeProject(t, env, "echo hi")
+	cfgPath := filepath.Join(project, ".muserquest", "config.json")
+	cfg, _ := readJSON(cfgPath, jsonMap{}).(jsonMap)
+	cfg["worker_sandbox"] = "invalid-mode"
+	if err := writeJSON(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	id := enqueueFake(t, env, project, "invalid sandbox mode")
+	out, code := runCLI(t, env, "run-once", project)
+	if code == 0 {
+		t.Fatalf("invalid sandbox mode must fail: id=%s out=%s", id, out)
+	}
+	result, ok := loadResultMap(project, id)
+	if !ok || getString(result, "status", "") != "failed" ||
+		!strings.Contains(getString(result, "error", ""), "worker_sandbox") {
+		t.Fatalf("invalid mode result: %v", result)
+	}
+}
+
+func TestCodexExternalSandboxArgs(t *testing.T) {
+	original := []string{"codex", "exec", "--sandbox", "workspace-write", "-m", "model"}
+	got := codexExternalSandboxArgs(original)
+	if got[3] != "danger-full-access" {
+		t.Fatalf("codex sandbox not disabled for outer containment: %v", got)
+	}
+	if original[3] != "workspace-write" {
+		t.Fatalf("codex arg helper mutated its input: %v", original)
+	}
+	short := codexExternalSandboxArgs([]string{"codex", "exec", "-s", "workspace-write"})
+	if short[3] != "danger-full-access" {
+		t.Fatalf("short codex sandbox flag not updated: %v", short)
+	}
+}
+
+func TestWorkerSandboxAutoScope(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS auto containment scope")
+	}
+	sandbox, err := prepareWorkerSandbox("/nonexistent/project", "/nonexistent/worktree", "T1", "fake", jsonMap{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sandbox.Mode != "off" || sandbox.ProfilePath != "" ||
+		!strings.Contains(sandbox.DisabledReason, "only for codex/opencode") {
+		t.Fatalf("auto mode must not silently wrap unverified custom workers: %+v", sandbox)
+	}
+}

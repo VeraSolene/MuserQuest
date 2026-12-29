@@ -1,4 +1,4 @@
-# 命令审查（v0.9.0）
+# 命令审查（v0.10.0）
 
 审查原则来自已确认的实施顺序：**替代功能先就绪并验证，再移除旧入口**。
 本阶段只移除已被 `monitor` 完全替代的 `status`；其余命令按职责和现有调用方审计，
@@ -27,6 +27,12 @@
 - `init` 交互选择支持内置 Codex CLI、Claude Code、Gemini CLI、OpenCode 以及全局/项目 `agent_commands` 中的自定义 CLI；`--agent` / `--model` 可跳过对应提示，非交互式创建必须用 `--model` 指定默认模型。
 - 模型来源优先为该 Worker 报告的可用模型，并合并当前项目默认与已使用的模型；无法枚举时保留回退建议和手动输入。Claude Code 使用官方模型别名（sonnet/opus/haiku/fable/default）。
 - 选择未安装的内置 Worker 时自动运行固定的官方安装命令；自定义 CLI 不会自动安装；`MUSERQUEST_NO_AUTO_INSTALL=1` 可禁用。
+
+## Worker 写入隔离（v0.10.0 新增）
+
+- macOS 默认 `worker_sandbox: "auto"` 对 Codex/OpenCode 外层启用 `sandbox-exec`；阻止写入当前项目根（worktree 与其 Git 目录除外）、其他已注册项目和 `MUSERQUEST_HOME`。
+- Codex 的内部沙箱在外部隔离下自动关闭以避免嵌套；OpenCode 直接使用外部隔离。`"off"` 可关闭，其他 Worker 可用 `"macos-sandbox-exec"` 显式启用。
+- 该功能不是完整桌面沙箱：读取不限制，Linux/Windows 默认无同等隔离；文件只读访问、缓存与网络能力保持原样。
 
 ## PM Coordinator（v0.8.0 新增）
 

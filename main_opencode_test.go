@@ -266,7 +266,7 @@ func TestOpenCodeACPCancelUsesNativeCancel(t *testing.T) {
 		case <-time.After(10 * time.Second):
 		}
 	}()
-	res := runOpenCodeACP(script, t.TempDir(), "do work", "opencode/big-pickle",
+	res := runOpenCodeACP(script, nil, t.TempDir(), "do work", "opencode/big-pickle",
 		20*time.Second, writer, nil, func() bool { return cancelledFlag.Load() })
 	close(stop)
 	if !res.started || !res.cancelled {
